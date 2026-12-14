@@ -77,6 +77,7 @@ renames **Unreleased** to the version and date, and starts a new empty
 
 ### Fixed
 
+- gpui_platform_ios: Windows draw at the full refresh rate of ProMotion displays, up to 120 Hz, in apps that declare `CADisableMinimumFrameDurationOnPhone`. The display link used to stay at 60 Hz on iPhone.
 - gpui_platform_web, gpui_platform_ios: A flick released right after a slow frame no longer flings far faster than the finger moved. Touch samples that queued during the frame used to be timed by when they were dispatched, so they looked almost simultaneous. ([#366](https://github.com/zed-industries/gpui/pull/366))
 - gpui_platform_linux: Wayland apps no longer panic at startup with libxkbcommon older than 1.6, which rejected the NUL byte that ends the compositor's keymap since the `xkbcommon` 0.9 update.
 - gpui: A wavy underline keeps the same period and amplitude in logical pixels at every scale factor. Its wave used to follow the stroke width rounded to whole device pixels, so a 1 px wavy underline repeated every 9 px at 1x and 2x but every 7.2 px at 1.25x and every 6 px at 1.5x. ([#435](https://github.com/zed-industries/gpui/pull/435))

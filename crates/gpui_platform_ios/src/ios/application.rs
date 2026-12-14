@@ -12,7 +12,7 @@ use objc2_foundation::{
     NSDictionary, NSObject, NSObjectProtocol, NSRunLoop, NSRunLoopCommonModes, NSSet, NSString,
     NSUserActivity, NSUserActivityTypeBrowsingWeb,
 };
-use objc2_quartz_core::CADisplayLink;
+use objc2_quartz_core::{CADisplayLink, CAFrameRateRange};
 use objc2_ui_kit::{
     UIApplication, UIApplicationDelegate, UIApplicationLaunchOptionsKey, UIOpenURLContext, UIScene,
     UISceneConfiguration, UISceneConnectionOptions, UISceneDelegate, UISceneSession, UIWindowScene,
@@ -329,10 +329,19 @@ define_class!(
             }
 
             application.stop_display_link();
+            // Without a preferred range, the display link of an iPhone app fires at 60 Hz
+            // even on a ProMotion display whose app declares
+            // `CADisableMinimumFrameDurationOnPhone`, contrary to the documented default.
+            let maximum_frame_rate = scene.screen().maximumFramesPerSecond() as f32;
             let display_link = unsafe {
                 let display_link =
                     CADisplayLink::displayLinkWithTarget_selector(self, sel!(renderFrame:));
                 display_link.setPaused(true);
+                display_link.setPreferredFrameRateRange(CAFrameRateRange {
+                    minimum: maximum_frame_rate.min(80.),
+                    maximum: maximum_frame_rate,
+                    preferred: maximum_frame_rate,
+                });
                 display_link.addToRunLoop_forMode(
                     &NSRunLoop::mainRunLoop(),
                     NSRunLoopCommonModes,
