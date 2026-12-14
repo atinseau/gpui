@@ -6,7 +6,7 @@ use crate::{
     MouseMoveEvent, MouseUpEvent, Pixels, Platform, PlatformTextSystem, Point, Render, Result,
     SharedString, Size, SystemNotification, SystemNotificationResponse, Task, TestDispatcher,
     TestPlatform, TestWindow, TextSystem, VisualContext, Window, WindowBounds, WindowHandle,
-    WindowOptions, WindowVisibility, app::GpuiMode, window::ElementArenaScope,
+    WindowInsets, WindowOptions, WindowVisibility, app::GpuiMode, window::ElementArenaScope,
 };
 use anyhow::{anyhow, bail};
 use futures::{Stream, StreamExt, channel::oneshot};
@@ -483,6 +483,17 @@ impl TestAppContext {
     /// Simulates the user resizing the window to the new size.
     pub fn simulate_window_resize(&self, window_handle: AnyWindowHandle, size: Size<Pixels>) {
         self.test_window(window_handle).simulate_resize(size);
+    }
+
+    /// Simulates the platform reporting new insets for the window, such as the safe area of
+    /// a mobile display.
+    pub fn simulate_window_insets_change(
+        &self,
+        window_handle: AnyWindowHandle,
+        insets: WindowInsets,
+    ) {
+        self.test_window(window_handle)
+            .simulate_insets_change(insets);
     }
 
     /// Simulates a change in whether the platform is presenting the window.
@@ -1037,6 +1048,11 @@ impl VisualTestContext {
     /// Simulates the user resizing the window to the new size.
     pub fn simulate_resize(&self, size: Size<Pixels>) {
         self.simulate_window_resize(self.window, size)
+    }
+
+    /// Simulates the platform reporting new insets for the window.
+    pub fn simulate_insets_change(&self, insets: WindowInsets) {
+        self.simulate_window_insets_change(self.window, insets)
     }
 
     /// Simulates a change in whether the platform is presenting this window.
