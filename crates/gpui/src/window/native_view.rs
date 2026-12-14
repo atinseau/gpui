@@ -29,8 +29,12 @@ impl NativeViewId {
 
 /// A view owned by the platform's UI toolkit, shown inside a GPUI window.
 ///
-/// Only macOS shows native views so far, where the view is an `NSView`.
-/// [`NativeView::new`] fails on every other platform.
+/// Only macOS and iOS show native views so far, where the view is an `NSView`
+/// and a `UIView`. [`NativeView::new`] fails on every other platform.
+///
+/// On iOS, the view shows above the window's GPUI content, so elements
+/// painted after it don't cover it, touches over it go to the view only, and
+/// the view does not take keyboard input from GPUI's focus.
 ///
 /// The view is composited beneath the window's GPUI content and shows through
 /// wherever this handle is used as an element, so elements painted after it
@@ -94,13 +98,13 @@ impl NativeView {
     /// # Errors
     ///
     /// Fails on platforms that cannot composite native views, which is every
-    /// platform but macOS for now.
+    /// platform but macOS and iOS for now.
     ///
     /// # Safety
     ///
     /// `view` must point to a live view of the kind the window's platform
-    /// embeds, which is an `NSView` on macOS, and that view must not be in
-    /// another view hierarchy.
+    /// embeds, which is an `NSView` on macOS and a `UIView` on iOS, and that
+    /// view must not be in another view hierarchy.
     ///
     /// GPUI retains the view and puts it inside a view of its own, until the
     /// last clone of the returned handle is dropped. Until then GPUI decides the

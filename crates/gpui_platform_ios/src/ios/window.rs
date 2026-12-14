@@ -10,6 +10,7 @@
 //! whose view hosts a CAMetalLayer.
 
 use super::events::*;
+use super::native_views::NativeViews;
 use super::text_input::TextInputView;
 use super::{CallbackSlot, IosDisplay, platform::IosPlatformState};
 use gpui::{
@@ -289,6 +290,7 @@ pub(crate) struct IosWindowState {
     /// Current modifiers
     modifiers: Cell<Modifiers>,
     renderer: Mutex<MetalRenderer>,
+    native_views: Rc<NativeViews>,
 }
 
 impl IosWindow {
@@ -447,6 +449,7 @@ impl IosWindow {
             mouse_position: Cell::new(Point::default()),
             modifiers: Cell::new(Modifiers::default()),
             renderer: Mutex::new(renderer),
+            native_views: Rc::default(),
         };
 
         Ok(Self {
@@ -814,6 +817,19 @@ impl Drop for IosWindow {
         *self.view.ivars().0.borrow_mut() = Weak::new();
         self.text_input_view.set_window(Weak::new());
         self.text_input_view.removeFromSuperview();
+        // The scene keeps its windows on screen until they are hidden. The window
+        // shown last before this one takes keyboard input in its place.
+        let was_key = self.window.isKeyWindow();
+        self.window.setHidden(true);
+        if was_key && let Some(platform) = self.platform.upgrade() {
+            let mut frontmost = None;
+            platform
+                .application
+                .with_windows(|window| frontmost = Some(window.window.clone()));
+            if let Some(frontmost) = frontmost {
+                frontmost.makeKeyAndVisible();
+            }
+        }
     }
 }
 
@@ -1006,6 +1022,17 @@ impl PlatformWindow for IosWindow {
 
     fn draw(&self, scene: &Scene) {
         self.renderer.lock().draw(scene);
+        self.native_views.apply(scene, self.scale_factor.get());
+    }
+
+    unsafe fn attach_native_view(
+        &self,
+        id: gpui::NativeViewId,
+        view: NonNull<c_void>,
+    ) -> Option<Box<dyn std::any::Any>> {
+        // SAFETY: The caller upholds the requirements for `view`, and GPUI windows
+        // live on the main thread.
+        unsafe { NativeViews::attach(&self.native_views, &self.view, id, view) }
     }
 
     fn sprite_atlas(&self) -> Arc<dyn PlatformAtlas> {

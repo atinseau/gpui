@@ -52,6 +52,7 @@ renames **Unreleased** to the version and date, and starts a new empty
 
 ### Added
 
+- gpui_platform_ios: `NativeView` shows a `UIView` inside a window. The view shows above the window's GPUI content and takes the touches over it, and GPUI's focus doesn't give it keyboard input.
 - gpui: `TestAppContext::simulate_window_insets_change` and `VisualTestContext::simulate_insets_change` report new window insets, such as a safe area, to a test window.
 - gpui: Add `FontFaceInfo`, which a platform text system builds from a face's OpenType tables, given the `ColorGlyphSupport` of its rasterizer, to tell which glyphs to shape as emoji and which `FallbackFontClass` the face reports missing glyphs with. The macOS, Windows, Linux and web text systems all use it. `FallbackFontClass` now implements `Default`. ([#430](https://github.com/zed-industries/gpui/pull/430))
 - gpui: `gpui::queue` and its `PriorityQueueSender` and `PriorityQueueReceiver` re-exports are available on every target. They were limited to Windows, Linux, FreeBSD and the web unless the `test-support` or `bench-support` feature was on. ([#398](https://github.com/zed-industries/gpui/pull/398))
@@ -78,6 +79,7 @@ renames **Unreleased** to the version and date, and starts a new empty
 
 ### Fixed
 
+- gpui_platform_ios: A closed window leaves the screen, and the window shown before it becomes the key window. The `UIWindow` of a closed window used to stay on screen above the others.
 - gpui_platform_ios: Windows draw at the full refresh rate of ProMotion displays, up to 120 Hz, in apps that declare `CADisableMinimumFrameDurationOnPhone`. The display link used to stay at 60 Hz on iPhone.
 - gpui_platform_web, gpui_platform_ios: A flick released right after a slow frame no longer flings far faster than the finger moved. Touch samples that queued during the frame used to be timed by when they were dispatched, so they looked almost simultaneous. ([#366](https://github.com/zed-industries/gpui/pull/366))
 - gpui_platform_linux: Wayland apps no longer panic at startup with libxkbcommon older than 1.6, which rejected the NUL byte that ends the compositor's keymap since the `xkbcommon` 0.9 update.
