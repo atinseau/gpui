@@ -1447,6 +1447,19 @@ pub trait PlatformWindow: HasWindowHandle + HasDisplayHandle {
         false
     }
 
+    /// How much the user asks the system to scale text, 1 by default. A change calls the
+    /// callback of [`Self::on_appearance_changed`].
+    fn text_scale_factor(&self) -> f32 {
+        1.
+    }
+
+    /// Whether the user asks the system for more contrast, as the CSS media query
+    /// `(prefers-contrast: more)` matches. A change calls the callback of
+    /// [`Self::on_appearance_changed`].
+    fn prefers_increased_contrast(&self) -> bool {
+        false
+    }
+
     /// Sets the handler for the system back action (Android back
     /// button/gesture; no source on iOS or desktop).
     fn set_back_handler(&self, _callback: Box<dyn FnMut()>) {}

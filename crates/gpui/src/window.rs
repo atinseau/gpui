@@ -3674,6 +3674,20 @@ impl Window {
         self.platform_window.primary_pointer_is_coarse()
     }
 
+    /// How much the user asks the system to scale text, such as with the text size of the
+    /// iOS settings, 1 by default. Applications multiply their font sizes by it. A change
+    /// notifies the observers of [`Self::observe_window_appearance`].
+    pub fn text_scale_factor(&self) -> f32 {
+        self.platform_window.text_scale_factor()
+    }
+
+    /// Whether the user asks the system for more contrast, as the CSS media query
+    /// `(prefers-contrast: more)` matches. A change notifies the observers of
+    /// [`Self::observe_window_appearance`].
+    pub fn prefers_increased_contrast(&self) -> bool {
+        self.platform_window.prefers_increased_contrast()
+    }
+
     /// Renders the current frame's scene to a texture and returns the pixel data as an RGBA image.
     /// This does not present the frame to screen - useful for visual testing where we want
     /// to capture what would be rendered without displaying it or requiring the window to be visible.
@@ -11291,6 +11305,25 @@ mod tests {
                 },
             )
         }
+    }
+
+    #[gpui::test]
+    fn text_preferences_are_part_of_the_appearance(cx: &mut TestAppContext) {
+        let (view, cx) = cx.add_window_view(|_, _| Empty);
+        let changes = Rc::new(Cell::new(0));
+        let _subscription = view.update_in(cx, |_, window, cx| {
+            assert_eq!(window.text_scale_factor(), 1.);
+            assert!(!window.prefers_increased_contrast());
+            let changes = changes.clone();
+            cx.observe_window_appearance(window, move |_, _, _| changes.set(changes.get() + 1))
+        });
+
+        cx.simulate_text_preferences_change(1.5, true);
+        assert_eq!(changes.get(), 1);
+        cx.update(|window, _| {
+            assert_eq!(window.text_scale_factor(), 1.5);
+            assert!(window.prefers_increased_contrast());
+        });
     }
 
     #[gpui::test]

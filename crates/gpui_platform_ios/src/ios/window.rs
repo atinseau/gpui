@@ -45,12 +45,12 @@ use objc2_ui_kit::{
     UIKeyboardWillChangeFrameNotification, UIKeyboardWillHideNotification, UIStatusBarStyle,
 };
 use objc2_ui_kit::{
-    UIAction, UIBarButtonItem, UICornerConfiguration, UICornerRadius, UIEvent, UIGestureRecognizer,
-    UIGestureRecognizerDelegate, UIImage, UINavigationController, UIPanGestureRecognizer, UIPress,
-    UIPressesEvent, UIRectCorner, UIRectEdge, UIScreen, UIScreenEdgePanGestureRecognizer,
-    UIScrollTypeMask, UITouch, UITraitCollection, UITraitEnvironment,
-    UIUserInterfaceLayoutDirection, UIUserInterfaceStyle, UIView, UIViewAutoresizing,
-    UIViewController, UIWindow, UIWindowScene,
+    UIAccessibilityContrast, UIAction, UIBarButtonItem, UICornerConfiguration, UICornerRadius,
+    UIEvent, UIFontMetrics, UIGestureRecognizer, UIGestureRecognizerDelegate, UIImage,
+    UINavigationController, UIPanGestureRecognizer, UIPress, UIPressesEvent, UIRectCorner,
+    UIRectEdge, UIScreen, UIScreenEdgePanGestureRecognizer, UIScrollTypeMask, UITouch,
+    UITraitCollection, UITraitEnvironment, UIUserInterfaceLayoutDirection, UIUserInterfaceStyle,
+    UIView, UIViewAutoresizing, UIViewController, UIWindow, UIWindowScene,
 };
 use parking_lot::Mutex;
 use raw_window_handle::{HasDisplayHandle, HasWindowHandle, UiKitDisplayHandle, UiKitWindowHandle};
@@ -375,9 +375,17 @@ define_class!(
         fn trait_collection_did_change(&self, previous: Option<&UITraitCollection>) {
             unsafe {
                 let _: () = msg_send![super(self), traitCollectionDidChange: previous];
-                if self
-                    .traitCollection()
-                    .hasDifferentColorAppearanceComparedToTraitCollection(previous)
+                let traits = self.traitCollection();
+                // The text size and the contrast of the system settings are part of the
+                // appearance of the window, see `PlatformWindow::text_scale_factor`.
+                let text_preferences_changed = previous.is_none_or(|previous| {
+                    previous.accessibilityContrast() != traits.accessibilityContrast()
+                        || !previous
+                            .preferredContentSizeCategory()
+                            .isEqualToString(&traits.preferredContentSizeCategory())
+                });
+                if traits.hasDifferentColorAppearanceComparedToTraitCollection(previous)
+                    || text_preferences_changed
                 {
                     self.ivars()
                         .with_window(IosWindowState::notify_appearance_changed);
@@ -1470,6 +1478,22 @@ impl PlatformWindow for IosWindow {
     /// iOS windows take touches from a finger, also when a pointing device is connected.
     fn primary_pointer_is_coarse(&self) -> bool {
         true
+    }
+
+    fn text_scale_factor(&self) -> f32 {
+        // The default metrics scale the body text style, as the text size of the system
+        // settings asks.
+        let traits = self.view.traitCollection();
+        let scaled = UIFontMetrics::defaultMetrics()
+            .scaledValueForValue_compatibleWithTraitCollection(100., Some(&traits));
+        (scaled / 100.) as f32
+    }
+
+    fn prefers_increased_contrast(&self) -> bool {
+        // SAFETY: Windows run on the main thread, where UIKit reads trait collections.
+        unsafe {
+            self.view.traitCollection().accessibilityContrast() == UIAccessibilityContrast::High
+        }
     }
 
     fn show_soft_keyboard(&self) {

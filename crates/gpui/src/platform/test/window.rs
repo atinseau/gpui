@@ -50,6 +50,8 @@ pub(crate) struct TestWindowState {
     insets: WindowInsets,
     insets_callback: Option<Box<dyn FnMut(WindowInsets)>>,
     primary_pointer_is_coarse: bool,
+    text_scale_factor: f32,
+    prefers_increased_contrast: bool,
     virtual_keyboard_requests: usize,
     virtual_keyboard_dismissals: usize,
     moved_callback: Option<Box<dyn FnMut()>>,
@@ -146,6 +148,8 @@ impl TestWindow {
             insets: WindowInsets::default(),
             insets_callback: None,
             primary_pointer_is_coarse: false,
+            text_scale_factor: 1.,
+            prefers_increased_contrast: false,
             virtual_keyboard_requests: 0,
             virtual_keyboard_dismissals: 0,
             moved_callback: None,
@@ -253,6 +257,24 @@ impl TestWindow {
 
     pub fn simulate_primary_pointer_change(&self, coarse: bool) {
         self.0.lock().primary_pointer_is_coarse = coarse;
+    }
+
+    /// Simulates a change of the text scale factor or of the contrast that the user asks
+    /// the system for, which the window reports as an appearance change.
+    pub fn simulate_text_preferences_change(
+        &self,
+        text_scale_factor: f32,
+        prefers_increased_contrast: bool,
+    ) {
+        let mut lock = self.0.lock();
+        lock.text_scale_factor = text_scale_factor;
+        lock.prefers_increased_contrast = prefers_increased_contrast;
+        let Some(mut callback) = lock.appearance_change_callback.take() else {
+            return;
+        };
+        drop(lock);
+        callback();
+        self.0.lock().appearance_change_callback = Some(callback);
     }
 
     pub fn virtual_keyboard_requests(&self) -> usize {
@@ -427,6 +449,14 @@ impl PlatformWindow for TestWindow {
 
     fn primary_pointer_is_coarse(&self) -> bool {
         self.0.lock().primary_pointer_is_coarse
+    }
+
+    fn text_scale_factor(&self) -> f32 {
+        self.0.lock().text_scale_factor
+    }
+
+    fn prefers_increased_contrast(&self) -> bool {
+        self.0.lock().prefers_increased_contrast
     }
 
     fn on_insets_changed(&self, callback: Box<dyn FnMut(WindowInsets)>) {

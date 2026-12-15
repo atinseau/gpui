@@ -1075,6 +1075,20 @@ impl VisualTestContext {
         self.simulate_window_primary_pointer_change(window, coarse)
     }
 
+    /// Simulates a change of the text scale factor or of the contrast that the user asks the
+    /// system for in this window, see [`Window::text_scale_factor`] and
+    /// [`Window::prefers_increased_contrast`].
+    pub fn simulate_text_preferences_change(
+        &mut self,
+        text_scale_factor: f32,
+        prefers_increased_contrast: bool,
+    ) {
+        let window = self.window;
+        self.test_window(window)
+            .simulate_text_preferences_change(text_scale_factor, prefers_increased_contrast);
+        self.run_until_parked();
+    }
+
     /// Simulates a change in whether the platform is presenting this window.
     pub fn simulate_visibility_change(&self, visibility: WindowVisibility) {
         self.simulate_window_visibility_change(self.window, visibility);
