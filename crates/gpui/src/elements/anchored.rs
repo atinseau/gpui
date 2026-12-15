@@ -178,10 +178,9 @@ impl Element for Anchored {
             self.offset,
         );
 
-        let limits = Bounds {
-            origin: Point::default(),
-            size: window.viewport_size(),
-        };
+        // The part of the window that system UI, such as an iPhone's bars or its software
+        // keyboard, does not cover. Desktop windows have no such UI, so this is the window.
+        let limits = window.fully_visible_bounds();
 
         if let Placement::Attached { target, mut corner } = self.placement {
             // Compare against the window edges, not the snap margin, so an element that
@@ -425,6 +424,44 @@ mod tests {
 
         assert_eq!(menu_bounds.origin, point(px(100.), px(100.)));
         assert_eq!(menu_bounds.size, size(px(200.), px(300.)));
+    }
+
+    #[gpui::test]
+    fn test_anchored_stays_out_of_reserved_areas(cx: &mut TestAppContext) {
+        let window = cx.open_window(size(px(800.), px(600.)), |_, _| AnchoredTestView {
+            position: point(px(650.), px(100.)),
+        });
+        cx.run_until_parked();
+        let menu_bounds = |cx: &mut TestAppContext| {
+            window
+                .update(cx, |_, window, _| {
+                    window.rendered_frame.debug_bounds.get("MENU").copied()
+                })
+                .unwrap()
+                .expect("MENU debug bounds not found")
+        };
+        // The menu overflows the right edge of the window by 50 pixels.
+        assert_eq!(menu_bounds(cx).right(), px(800.));
+
+        // A bar on the right of the window reserves 84 pixels, and a keyboard the bottom 400.
+        cx.simulate_window_insets_change(
+            window.into(),
+            crate::WindowInsets {
+                safe_area: crate::Edges {
+                    right: px(84.),
+                    ..Default::default()
+                },
+                ime: crate::Edges {
+                    bottom: px(400.),
+                    ..Default::default()
+                },
+                ..Default::default()
+            },
+        );
+        cx.run_until_parked();
+        let menu = menu_bounds(cx);
+        assert_eq!(menu.right(), px(800. - 84.));
+        assert_eq!(menu.top(), px(0.));
     }
 
     #[gpui::test]
