@@ -39,6 +39,7 @@ renames **Unreleased** to the version and date, and starts a new empty
 
 ### Breaking changes
 
+- gpui: `WindowInsets` has a new `bar_items: Vec<Bounds<Pixels>>` field, the bounds of the items that system bars show over the safe area on behalf of the app, which content placed in the safe area should stay clear of. Code that builds `WindowInsets` should set it, or end the struct expression with `..Default::default()`.
 - gpui: `TouchEvent` has a new `timestamp: Option<Instant>` field, the time the platform sampled the touch, and `gpui` re-exports `Instant`. Fling velocity is estimated from it when set. Code that builds a `TouchEvent` should set `timestamp`, or `None` to keep using dispatch time. ([#366](https://github.com/zed-industries/gpui/pull/366))
 - gpui: `Underline` replaces its `pad` field with `wave_thickness`, the underline's thickness in device pixels before rounding, which sets the period and amplitude of a wavy underline. Code that builds `Underline` primitives directly should set it to the logical thickness times the scale factor. ([#435](https://github.com/zed-industries/gpui/pull/435))
 - gpui: `FontFeatures` holds parsed `FontFeatureTag`s instead of strings, and its field is private. Build it with `FontFeatures::new([(tag, value)])`, parsing each tag with `"calt".parse::<FontFeatureTag>()` or `FontFeatureTag::expect_valid(*b"calt")`. `tag_value_list` returns `&[(FontFeatureTag, u32)]`; `FontFeatureTag` implements `AsRef<str>` and `Display`. A tag other than four ASCII letters or digits used to fail font loading on Linux and the web and pass unchecked on macOS and Windows. ([#430](https://github.com/zed-industries/gpui/pull/430))
@@ -52,6 +53,9 @@ renames **Unreleased** to the version and date, and starts a new empty
 
 ### Added
 
+- gpui_platform_ios: `ios::set_trailing_navigation_bar_items` sets the items at the trailing end of a window's navigation bar, which iOS shows in the vertical bar on the side of an iPhone Duo.
+- gpui_platform_ios: `set_menus` shows the application menus in a native menu, behind a "More" item at the end of each window's navigation bar. The menu is rebuilt from the latest menus each time it opens, after `on_will_open_app_menu`, and `on_validate_app_menu_command` enables its items. `get_menus` returns the menus, and `on_app_menu_action` receives the chosen actions.
+- gpui_platform_ios: `WindowInsets::bar_items` reports the navigation bar items that iOS shows in the vertical bar.
 - gpui_platform_ios: `ios::set_leading_navigation_bar_item` sets the leading item of a window's navigation bar, such as a back button, which iOS shows in the vertical bar on the side of an iPhone Duo.
 - gpui_platform_ios: `NativeView` shows a `UIView` inside a window. The view shows above the window's GPUI content and takes the touches over it, and GPUI's focus doesn't give it keyboard input.
 - gpui: `TestAppContext::simulate_window_insets_change` and `VisualTestContext::simulate_insets_change` report new window insets, such as a safe area, to a test window.
@@ -81,6 +85,7 @@ renames **Unreleased** to the version and date, and starts a new empty
 
 ### Fixed
 
+- gpui_platform_ios: `active_window` returns the key window instead of `None`, so `App::is_action_available`, menu validation and menu actions use the window that has the focus.
 - gpui_platform_ios: A closed window leaves the screen, and the window shown before it becomes the key window. The `UIWindow` of a closed window used to stay on screen above the others.
 - gpui_platform_ios: Windows draw at the full refresh rate of ProMotion displays, up to 120 Hz, in apps that declare `CADisableMinimumFrameDurationOnPhone`. The display link used to stay at 60 Hz on iPhone.
 - gpui_platform_web, gpui_platform_ios: A flick released right after a slow frame no longer flings far faster than the finger moved. Touch samples that queued during the frame used to be timed by when they were dispatched, so they looked almost simultaneous. ([#366](https://github.com/zed-industries/gpui/pull/366))

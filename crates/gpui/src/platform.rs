@@ -1170,6 +1170,10 @@ pub struct WindowInsets {
     /// Content inset from an edge by `d` lines up with the display by using a
     /// radius of `radius - d`. (iOS 26+: a concentric `UICornerConfiguration`.)
     pub corner_radii: Corners<Pixels>,
+    /// The bounds of the items that system bars show over the safe area on behalf of the
+    /// application, which content placed in the safe area should stay clear of.
+    /// (iOS 27.1+: the navigation bar items in the vertical bar of an iPhone Duo.)
+    pub bar_items: Vec<Bounds<Pixels>>,
 }
 
 impl WindowInsets {

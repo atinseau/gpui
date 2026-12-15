@@ -13,7 +13,7 @@ use super::events::*;
 use super::native_views::NativeViews;
 use super::text_input::TextInputView;
 use super::{CallbackSlot, IosDisplay, platform::IosPlatformState};
-use anyhow::Context as _;
+
 use gpui::{
     AnyWindowHandle, BackGestureEvent, BackGesturePhase, Bounds, Capslock, Corners, DevicePixels,
     DispatchEventResult, DisplayId, Edges, GpuSpecs, Modifiers, Pixels, PlatformAtlas,
@@ -33,10 +33,12 @@ use objc2::{
 };
 use objc2_core_foundation::{CGPoint, CGRect, CGSize};
 use objc2_foundation::{
-    NSArray, NSNotification, NSNotificationCenter, NSObjectProtocol, NSOperationQueue, NSSet,
-    NSString, NSValue,
+    NSArray, NSNotification, NSNotificationCenter, NSObject, NSObjectProtocol, NSOperationQueue,
+    NSSet, NSString, NSValue,
 };
 use objc2_quartz_core::CAMetalLayer;
+use objc2_ui_kit::NSObjectUIAccessibility as _;
+use objc2_ui_kit::UIPopoverPresentationControllerSourceItem as _;
 use objc2_ui_kit::{
     NSValueUIGeometryExtensions, UIKeyboardFrameEndUserInfoKey,
     UIKeyboardWillChangeFrameNotification, UIKeyboardWillHideNotification, UIStatusBarStyle,
@@ -157,7 +159,7 @@ fn has_vertical_bar(view: &UIView) -> bool {
 }
 
 /// An item of a window's navigation bar, which iOS shows in the vertical bar of an iPhone
-/// Duo. See [`set_leading_navigation_bar_item`].
+/// Duo. See [`set_leading_navigation_bar_item`] and [`set_trailing_navigation_bar_items`].
 pub struct NavigationBarItem {
     /// The name of the SF Symbol that the item shows.
     pub system_image: String,
@@ -180,6 +182,39 @@ pub fn set_leading_navigation_bar_item(
     window: &impl HasWindowHandle,
     item: Option<NavigationBarItem>,
 ) -> anyhow::Result<()> {
+    update_window_on_next_turn(window, move |window, main_thread| {
+        let item = item.map(|item| bar_button_item(item, main_thread));
+        window
+            .view_controller
+            .navigationItem()
+            .setLeftBarButtonItem(item.as_deref());
+        window.notify_bar_items_changed();
+    })
+}
+
+/// Sets the items at the trailing end of the navigation bar of `window`, in reading order,
+/// which is from top to bottom in a vertical bar. They come before the item that shows the
+/// application menus. Like [`set_leading_navigation_bar_item`], this applies on the next
+/// turn of the main run loop.
+pub fn set_trailing_navigation_bar_items(
+    window: &impl HasWindowHandle,
+    items: Vec<NavigationBarItem>,
+) -> anyhow::Result<()> {
+    update_window_on_next_turn(window, move |window, main_thread| {
+        *window.trailing_bar_items.borrow_mut() = items
+            .into_iter()
+            .map(|item| bar_button_item(item, main_thread))
+            .collect();
+        window.update_trailing_bar_items(main_thread);
+    })
+}
+
+/// Calls `update` with the state of `window` on the next turn of the main run loop, unless
+/// the window has closed by then.
+fn update_window_on_next_turn(
+    window: &impl HasWindowHandle,
+    update: impl FnOnce(&IosWindowState, MainThreadMarker) + 'static,
+) -> anyhow::Result<()> {
     let window_handle = window
         .window_handle()
         .map_err(|error| anyhow::anyhow!("no window handle: {error}"))?;
@@ -187,62 +222,57 @@ pub fn set_leading_navigation_bar_item(
         anyhow::bail!("not a UIKit window");
     };
     let view = handle.ui_view.as_ptr().cast_const();
-    let item = RefCell::new(Some(item));
-    let apply = block2::RcBlock::new(move || {
-        if let Some(item) = item.borrow_mut().take() {
-            if let Err(error) = apply_leading_navigation_bar_item(view, item) {
-                log::error!("failed to set the navigation bar item: {error:#}");
+    on_next_main_run_loop_turn(move || {
+        let (Some(main_thread), Some(platform)) =
+            (main_thread_marker(), super::application::current_platform())
+        else {
+            return;
+        };
+        let mut update = Some(update);
+        platform.application.with_windows(|window| {
+            if Retained::as_ptr(&window.view).cast::<c_void>() == view
+                && let Some(update) = update.take()
+            {
+                update(window, main_thread);
             }
-        }
+        });
     });
-    // SAFETY: The block is live, and the queue copies it.
-    unsafe { NSOperationQueue::mainQueue().addOperationWithBlock(&apply) };
     Ok(())
 }
 
-fn apply_leading_navigation_bar_item(
-    view: *const c_void,
-    item: Option<NavigationBarItem>,
-) -> anyhow::Result<()> {
-    let main_thread = main_thread_marker().context("UIKit requires the main thread")?;
-    let platform =
-        super::application::current_platform().context("the iOS platform is not running")?;
-    let mut view_controller = None;
-    platform.application.with_windows(|window| {
-        if Retained::as_ptr(&window.view).cast::<c_void>() == view {
-            view_controller = Some(window.view_controller.clone());
+/// Runs `work` on the next turn of the main run loop, outside any update of GPUI.
+pub(super) fn on_next_main_run_loop_turn(work: impl FnOnce() + 'static) {
+    let work = RefCell::new(Some(work));
+    let block = block2::RcBlock::new(move || {
+        if let Some(work) = work.borrow_mut().take() {
+            work();
         }
     });
-    // The window may have closed since the change was requested.
-    let Some(view_controller) = view_controller else {
-        return Ok(());
-    };
+    // SAFETY: The block is live, and the queue copies it.
+    unsafe { NSOperationQueue::mainQueue().addOperationWithBlock(&block) };
+}
 
-    let bar_button_item = item.map(|item| {
-        let on_press = item.on_press;
-        let handler = block2::RcBlock::new(move |_: NonNull<UIAction>| on_press());
-        let image = UIImage::systemImageNamed(&NSString::from_str(&item.system_image));
-        // SAFETY: The handler is a live block, which UIKit copies.
-        let action = unsafe {
-            UIAction::actionWithTitle_image_identifier_handler(
-                &NSString::from_str(&item.title),
-                image.as_deref(),
-                None,
-                block2::RcBlock::as_ptr(&handler),
-                main_thread,
-            )
-        };
-        let bar_button_item = UIBarButtonItem::initWithPrimaryAction(
-            UIBarButtonItem::alloc(main_thread),
-            Some(&action),
-        );
-        bar_button_item.setEnabled(item.enabled);
-        bar_button_item
-    });
-    view_controller
-        .navigationItem()
-        .setLeftBarButtonItem(bar_button_item.as_deref());
-    Ok(())
+fn bar_button_item(
+    item: NavigationBarItem,
+    main_thread: MainThreadMarker,
+) -> Retained<UIBarButtonItem> {
+    let on_press = item.on_press;
+    let handler = block2::RcBlock::new(move |_: NonNull<UIAction>| on_press());
+    let image = UIImage::systemImageNamed(&NSString::from_str(&item.system_image));
+    // SAFETY: The handler is a live block, which UIKit copies.
+    let action = unsafe {
+        UIAction::actionWithTitle_image_identifier_handler(
+            &NSString::from_str(&item.title),
+            image.as_deref(),
+            None,
+            block2::RcBlock::as_ptr(&handler),
+            main_thread,
+        )
+    };
+    let bar_button_item =
+        UIBarButtonItem::initWithPrimaryAction(UIBarButtonItem::alloc(main_thread), Some(&action));
+    bar_button_item.setEnabled(item.enabled);
+    bar_button_item
 }
 
 /// Set the iOS status bar content style (light or dark text/icons).
@@ -373,6 +403,7 @@ impl std::ops::Deref for IosWindow {
 
 pub(crate) struct IosWindowState {
     platform: Weak<IosPlatformState>,
+    handle: AnyWindowHandle,
     keyboard_observers:
         RefCell<Vec<Retained<objc2::runtime::ProtocolObject<dyn NSObjectProtocol>>>>,
     /// The UIWindow object
@@ -381,6 +412,9 @@ pub(crate) struct IosWindowState {
     view_controller: Retained<ViewController>,
     /// The root view controller of the window, which hosts `view_controller`.
     navigation_controller: Retained<NavigationController>,
+    /// The items that the app shows at the trailing end of the navigation bar, see
+    /// [`set_trailing_navigation_bar_items`].
+    trailing_bar_items: RefCell<Vec<Retained<UIBarButtonItem>>>,
     /// The Metal-backed UIView
     view: Retained<MetalView>,
     /// The hidden text input view for keyboard input
@@ -431,7 +465,7 @@ pub(crate) struct IosWindowState {
 impl IosWindow {
     #[allow(deprecated)] // Window construction can precede scene connection.
     pub(super) fn new(
-        _handle: AnyWindowHandle,
+        handle: AnyWindowHandle,
         _params: WindowParams,
         platform: &Rc<IosPlatformState>,
     ) -> anyhow::Result<Self> {
@@ -556,12 +590,14 @@ impl IosWindow {
 
         let state = IosWindowState {
             platform: Rc::downgrade(platform),
+            handle,
             keyboard_observers: RefCell::default(),
             display_id: Cell::new(IosDisplay::from_screen(window.screen()).id()),
             display_changed_callback: CallbackSlot::default(),
             window,
             view_controller,
             navigation_controller,
+            trailing_bar_items: RefCell::default(),
             view,
             text_input_view,
             bounds: Cell::new(screen_bounds),
@@ -606,6 +642,14 @@ impl IosWindow {
         self.text_input_view.set_window(window);
 
         self.state.register_keyboard_observers();
+
+        // A window opened after the app set its menus shows them too.
+        let window = Rc::downgrade(&self.state);
+        on_next_main_run_loop_turn(move || {
+            if let (Some(window), Some(main_thread)) = (window.upgrade(), main_thread_marker()) {
+                window.update_trailing_bar_items(main_thread);
+            }
+        });
     }
 }
 
@@ -622,6 +666,64 @@ impl IosWindowState {
         if self.navigation_controller.isNavigationBarHidden() != hidden {
             self.navigation_controller.setNavigationBarHidden(hidden);
         }
+    }
+
+    /// Shows the app's trailing items in the navigation bar, followed by an item that shows
+    /// the application menus once the app has set them.
+    pub(super) fn update_trailing_bar_items(&self, main_thread: MainThreadMarker) {
+        let mut items = Vec::new();
+        let app_menu = self
+            .platform
+            .upgrade()
+            .and_then(|platform| platform.app_menu.borrow().clone());
+        if let Some(app_menu) = app_menu {
+            let image = UIImage::systemImageNamed(&NSString::from_str("ellipsis"));
+            let more = UIBarButtonItem::initWithImage_menu(
+                UIBarButtonItem::alloc(main_thread),
+                image.as_deref(),
+                Some(&app_menu),
+            );
+            let more_object: &NSObject = &more;
+            more_object.setAccessibilityLabel(Some(&NSString::from_str("More")), main_thread);
+            items.push(more);
+        }
+        // UIKit places the right bar button items from the trailing edge, so the last item
+        // in reading order comes first.
+        items.extend(self.trailing_bar_items.borrow().iter().rev().cloned());
+        self.view_controller
+            .navigationItem()
+            .setRightBarButtonItems(Some(&NSArray::from_retained_slice(&items)));
+        self.notify_bar_items_changed();
+    }
+
+    /// Lays out the navigation bar items that changed, and reports where they are.
+    fn notify_bar_items_changed(&self) {
+        self.window.layoutIfNeeded();
+        self.notify_insets_changed();
+    }
+
+    /// Where the items of the navigation bar are, in the vertical bar. Items without bounds,
+    /// as when iOS hides the navigation bar, are left out.
+    fn bar_item_bounds(&self) -> Vec<Bounds<Pixels>> {
+        if !has_vertical_bar(&self.view) {
+            return Vec::new();
+        }
+        let navigation_item = self.view_controller.navigationItem();
+        [
+            navigation_item.leftBarButtonItems(),
+            navigation_item.rightBarButtonItems(),
+        ]
+        .into_iter()
+        .flatten()
+        .flat_map(|items| items.to_vec())
+        .filter_map(|item| {
+            let frame = item.frameInView(&self.view);
+            (frame.size.width > 0. && frame.size.height > 0.).then(|| Bounds {
+                origin: Point::new(px(frame.origin.x as f32), px(frame.origin.y as f32)),
+                size: size(px(frame.size.width as f32), px(frame.size.height as f32)),
+            })
+        })
+        .collect()
     }
 
     fn register_keyboard_observers(self: &Rc<Self>) {
@@ -829,6 +931,7 @@ impl IosWindowState {
                 ..Default::default()
             },
             corner_radii: self.display_corner_radii(),
+            bar_items: self.bar_item_bounds(),
         }
     }
 
@@ -887,6 +990,11 @@ impl IosWindowState {
 
         self.active_status_callback
             .with(|callback| callback(is_active));
+    }
+
+    /// Returns this window's handle when UIKit sends keyboard input to it.
+    pub(super) fn handle_if_key(&self) -> Option<AnyWindowHandle> {
+        self.window.isKeyWindow().then_some(self.handle)
     }
 
     pub(crate) fn notify_visibility_change(&self, visibility: WindowVisibility) {

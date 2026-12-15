@@ -1,5 +1,6 @@
 //! UIKit-backed implementation details for the iOS GPUI platform.
 
+mod app_menu;
 mod application;
 mod display;
 mod events;
@@ -51,7 +52,10 @@ impl<T> CallbackSlot<T> {
 pub(crate) use display::*;
 pub use platform::*;
 pub(crate) use window::*;
-pub use window::{NavigationBarItem, set_leading_navigation_bar_item, set_status_bar_style};
+pub use window::{
+    NavigationBarItem, set_leading_navigation_bar_item, set_status_bar_style,
+    set_trailing_navigation_bar_items,
+};
 
 /// Returns the native platform implementation for iOS.
 pub fn current_platform(_headless: bool) -> std::rc::Rc<dyn gpui::Platform> {

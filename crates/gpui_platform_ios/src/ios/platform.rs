@@ -8,7 +8,7 @@
 //! - Touch-based input instead of mouse
 //! - System keyboard handling differs significantly
 
-use super::{CallbackSlot, application::IosApplicationState};
+use super::{CallbackSlot, application::IosApplicationState, window::on_next_main_run_loop_turn};
 use super::{IosDisplay, IosWindow};
 use anyhow::anyhow;
 use block2::RcBlock;
@@ -18,8 +18,8 @@ use futures::{
 };
 use gpui::{
     Action, AnyWindowHandle, AppLifecyclePhase, BackgroundExecutor, ClipboardItem, CursorStyle,
-    DummyKeyboardMapper, ForegroundExecutor, Keymap, Menu, MenuItem, PathPromptOptions, Platform,
-    PlatformDisplay, PlatformKeyboardLayout, PlatformKeyboardMapper, PlatformTextSystem,
+    DummyKeyboardMapper, ForegroundExecutor, Keymap, Menu, MenuItem, OwnedMenu, PathPromptOptions,
+    Platform, PlatformDisplay, PlatformKeyboardLayout, PlatformKeyboardMapper, PlatformTextSystem,
     PlatformWindow, PowerMode, Result, Task, ThermalState, WindowAppearance, WindowParams,
 };
 use gpui_platform_apple::{
@@ -31,7 +31,7 @@ use objc2_foundation::{
     NSBundle, NSDictionary, NSNotification, NSNotificationCenter, NSObjectProtocol, NSString, NSURL,
 };
 use objc2_ui_kit::{
-    UIApplication, UIPasteboard, UIScreenModeDidChangeNotification, UITraitEnvironment,
+    UIApplication, UIMenu, UIPasteboard, UIScreenModeDidChangeNotification, UITraitEnvironment,
     UIUserInterfaceStyle, UIViewController,
 };
 #[allow(deprecated)]
@@ -56,6 +56,28 @@ pub(crate) struct IosPlatformState {
     display_observers: RefCell<Vec<Retained<ProtocolObject<dyn NSObjectProtocol>>>>,
     display_task: RefCell<Option<Task<()>>>,
     displays_changed_callback: CallbackSlot<Box<dyn FnMut()>>,
+    /// The application menus, which windows show in their navigation bar.
+    pub(super) menus: RefCell<Option<Vec<OwnedMenu>>>,
+    /// The native menu that shows `menus`, see [`super::app_menu`].
+    pub(super) app_menu: RefCell<Option<Retained<UIMenu>>>,
+    menu_command: CallbackSlot<Box<dyn FnMut(&dyn Action)>>,
+    pub(super) will_open_menu: CallbackSlot<Box<dyn FnMut()>>,
+    pub(super) validate_menu_command: CallbackSlot<Box<dyn FnMut(&dyn Action) -> bool>>,
+}
+
+impl IosPlatformState {
+    /// Performs an action that the user chose in the application menus. UIKit calls menu
+    /// handlers from its own events, so the action reaches GPUI from a task.
+    pub(super) fn perform_menu_action(self: &Rc<Self>, action: Box<dyn Action>) {
+        let platform = Rc::downgrade(self);
+        self.foreground_executor
+            .spawn(async move {
+                if let Some(platform) = platform.upgrade() {
+                    platform.menu_command.with(|callback| callback(&*action));
+                }
+            })
+            .detach();
+    }
 }
 
 impl Default for IosPlatform {
@@ -81,6 +103,11 @@ impl IosPlatform {
             display_observers: RefCell::new(Vec::new()),
             display_task: RefCell::new(None),
             displays_changed_callback: CallbackSlot::default(),
+            menus: RefCell::default(),
+            app_menu: RefCell::default(),
+            menu_command: CallbackSlot::default(),
+            will_open_menu: CallbackSlot::default(),
+            validate_menu_command: CallbackSlot::default(),
         });
         let (sender, mut receiver) = mpsc::unbounded();
         let block = RcBlock::new(move |_: std::ptr::NonNull<NSNotification>| {
@@ -249,9 +276,7 @@ impl Platform for IosPlatform {
     }
 
     fn active_window(&self) -> Option<AnyWindowHandle> {
-        // iOS typically has one active window
-        // This would need to track the current key window
-        None
+        self.0.application.key_window()
     }
 
     fn open_window(
@@ -383,25 +408,45 @@ impl Platform for IosPlatform {
         self.0.application.memory_warning.set(callback);
     }
 
-    fn set_menus(&self, _menus: Vec<Menu>, _keymap: &Keymap) {
-        // iOS doesn't have a menu bar
-        // Could potentially integrate with UIMenuBuilder for context menus
+    fn set_menus(&self, menus: Vec<Menu>, _keymap: &Keymap) {
+        *self.0.menus.borrow_mut() = Some(menus.into_iter().map(Menu::owned).collect());
+        // The menu reads the menus each time it opens, so it is built once.
+        if self.0.app_menu.borrow().is_some() {
+            return;
+        }
+        let Some(main_thread) = main_thread_marker() else {
+            log::error!("the application menus must be set on the main thread");
+            return;
+        };
+        *self.0.app_menu.borrow_mut() = Some(super::app_menu::build(&self.0, main_thread));
+        let platform = Rc::downgrade(&self.0);
+        on_next_main_run_loop_turn(move || {
+            if let Some(platform) = platform.upgrade() {
+                platform
+                    .application
+                    .with_windows(|window| window.update_trailing_bar_items(main_thread));
+            }
+        });
+    }
+
+    fn get_menus(&self) -> Option<Vec<OwnedMenu>> {
+        self.0.menus.borrow().clone()
     }
 
     fn set_dock_menu(&self, _menu: Vec<MenuItem>, _keymap: &Keymap) {
         // iOS doesn't have a dock menu
     }
 
-    fn on_app_menu_action(&self, _callback: Box<dyn FnMut(&dyn Action)>) {
-        // Not applicable on iOS
+    fn on_app_menu_action(&self, callback: Box<dyn FnMut(&dyn Action)>) {
+        self.0.menu_command.set(callback);
     }
 
-    fn on_will_open_app_menu(&self, _callback: Box<dyn FnMut()>) {
-        // Not applicable on iOS
+    fn on_will_open_app_menu(&self, callback: Box<dyn FnMut()>) {
+        self.0.will_open_menu.set(callback);
     }
 
-    fn on_validate_app_menu_command(&self, _callback: Box<dyn FnMut(&dyn Action) -> bool>) {
-        // Not applicable on iOS
+    fn on_validate_app_menu_command(&self, callback: Box<dyn FnMut(&dyn Action) -> bool>) {
+        self.0.validate_menu_command.set(callback);
     }
 
     fn app_path(&self) -> Result<PathBuf> {

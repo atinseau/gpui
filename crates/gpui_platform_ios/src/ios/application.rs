@@ -1,5 +1,5 @@
 use super::{CallbackSlot, platform::IosPlatformState, window::IosWindowState};
-use gpui::{AppLifecyclePhase, WindowVisibility};
+use gpui::{AnyWindowHandle, AppLifecyclePhase, WindowVisibility};
 use gpui_platform_apple::main_thread_marker;
 use objc2::{
     ClassType, DefinedClass, MainThreadOnly, Message, define_class, extern_class, extern_methods,
@@ -118,6 +118,13 @@ impl IosApplicationState {
                 }
             }
         }
+    }
+
+    /// The window that UIKit sends keyboard input to, which GPUI treats as active.
+    pub(super) fn key_window(&self) -> Option<AnyWindowHandle> {
+        let mut key_window = None;
+        self.with_windows(|window| key_window = key_window.or(window.handle_if_key()));
+        key_window
     }
 
     fn finish_launching(&self) {
