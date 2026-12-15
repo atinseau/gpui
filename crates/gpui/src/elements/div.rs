@@ -773,6 +773,16 @@ impl Interactivity {
         self.window_control = Some(area);
     }
 
+    /// Takes touches around this element up to the given size, centered on it, without
+    /// changing its layout. A touch only reaches this area when it lands on no other
+    /// element that has one, so that neighbors keep their own touches.
+    /// The imperative API equivalent to [`InteractiveElement::min_touch_target`].
+    ///
+    /// See [`Window::insert_touch_target`] for details.
+    pub fn min_touch_target(&mut self, min_size: Size<Pixels>) {
+        self.min_touch_target = Some(min_size);
+    }
+
     /// Block non-scroll mouse interactions with elements behind this element's hitbox.
     /// The imperative API equivalent to [`InteractiveElement::block_mouse_except_scroll`].
     ///
@@ -1315,6 +1325,16 @@ pub trait InteractiveElement: Sized {
     /// See [`Hitbox::is_hovered`] for details.
     fn block_mouse_except_scroll(mut self) -> Self {
         self.interactivity().block_mouse_except_scroll();
+        self
+    }
+
+    /// Takes touches around this element up to the given size, centered on it, without
+    /// changing its layout, such as to give a small button a target that a finger can hit.
+    /// The fluent API equivalent to [`Interactivity::min_touch_target`].
+    ///
+    /// See [`Window::insert_touch_target`] for details.
+    fn min_touch_target(mut self, min_size: Size<Pixels>) -> Self {
+        self.interactivity().min_touch_target(min_size);
         self
     }
 
@@ -2292,6 +2312,7 @@ pub struct Interactivity {
     pub(crate) tooltip_show_delay: Option<Duration>,
     pub(crate) window_control: Option<WindowControlArea>,
     pub(crate) hitbox_behavior: HitboxBehavior,
+    pub(crate) min_touch_target: Option<Size<Pixels>>,
     pub(crate) tab_index: Option<isize>,
     pub(crate) tab_group: bool,
     pub(crate) tab_stop: bool,
@@ -2498,6 +2519,11 @@ impl Interactivity {
                             } else {
                                 None
                             };
+                            if let Some(hitbox) = hitbox.as_ref()
+                                && let Some(min_size) = self.min_touch_target
+                            {
+                                window.insert_touch_target(hitbox, min_size);
+                            }
 
                             // Window prepaint checks whether the active tooltip is still hovered
                             // after this, so it needs the bounds from this frame rather than the
@@ -2528,6 +2554,7 @@ impl Interactivity {
     fn should_insert_hitbox(&self, style: &Style, window: &Window, cx: &App) -> bool {
         self.hitbox_behavior != HitboxBehavior::Normal
             || self.window_control.is_some()
+            || self.min_touch_target.is_some()
             || style.mouse_cursor.is_some()
             || self.group.is_some()
             || self.scroll_offset.is_some()
@@ -4610,6 +4637,80 @@ mod tests {
         WindowHandle, canvas, util::FluentBuilder as _,
     };
     use std::{cell::Cell, rc::Weak};
+
+    /// Two 16 point buttons 8 points apart, with touch targets of 44 points, over a background
+    /// that also takes clicks, and an optional overlay that blocks the mouse in front of them.
+    struct TouchTargetTestView {
+        clicks: Rc<RefCell<Vec<&'static str>>>,
+        overlay: bool,
+    }
+
+    impl Render for TouchTargetTestView {
+        fn render(&mut self, _: &mut Window, _: &mut Context<Self>) -> impl IntoElement {
+            let button = |name: &'static str, left: Pixels| {
+                let clicks = self.clicks.clone();
+                div()
+                    .absolute()
+                    .top(px(100.))
+                    .left(left)
+                    .size(px(16.))
+                    .min_touch_target(size(px(44.), px(44.)))
+                    .on_mouse_down(MouseButton::Left, move |_, _, cx| {
+                        clicks.borrow_mut().push(name);
+                        cx.stop_propagation();
+                    })
+            };
+            let clicks = self.clicks.clone();
+            div()
+                .size_full()
+                .relative()
+                .on_mouse_down(MouseButton::Left, move |_, _, _| {
+                    clicks.borrow_mut().push("background")
+                })
+                .child(button("left", px(100.)))
+                .child(button("right", px(124.)))
+                .when(self.overlay, |this| {
+                    this.child(
+                        div()
+                            .absolute()
+                            .top(px(80.))
+                            .left(px(80.))
+                            .size(px(20.))
+                            .occlude(),
+                    )
+                })
+        }
+    }
+
+    #[gpui::test]
+    fn test_touch_targets_take_touches_around_small_elements(cx: &mut TestAppContext) {
+        let clicks = Rc::new(RefCell::new(Vec::new()));
+        let (_, cx) = cx.add_window_view({
+            let clicks = clicks.clone();
+            |_, _| TouchTargetTestView {
+                clicks,
+                overlay: true,
+            }
+        });
+        cx.run_until_parked();
+        let mut click = |x: f32, y: f32| {
+            clicks.borrow_mut().clear();
+            cx.simulate_click(point(px(x), px(y)), Modifiers::none());
+            clicks.borrow().clone()
+        };
+
+        // Above the left button, in its touch target only.
+        assert_eq!(click(108., 90.), ["left"]);
+        // On the right button, which keeps the touches it covers.
+        assert_eq!(click(125., 108.), ["right"]);
+        // Between the buttons, the nearest center takes the touch.
+        assert_eq!(click(118., 108.), ["left"]);
+        assert_eq!(click(122., 108.), ["right"]);
+        // Out of both touch targets.
+        assert_eq!(click(60., 108.), ["background"]);
+        // Under the overlay that blocks the mouse in front of the left touch target.
+        assert_eq!(click(95., 95.), Vec::<&str>::new());
+    }
 
     struct GroupHoverTestView {
         render_count: Rc<Cell<usize>>,

@@ -788,6 +788,17 @@ pub enum WindowControlArea {
 #[derive(Copy, Clone, Debug, Eq, PartialEq, Hash)]
 pub struct HitboxId(u64);
 
+/// The area around a [Hitbox] where it takes touches that land on no other touch target,
+/// see [`Window::insert_touch_target`].
+#[derive(Clone, Debug)]
+pub(crate) struct TouchTarget {
+    hitbox_id: HitboxId,
+    /// The area, already clipped to the content mask of the hitbox.
+    bounds: Bounds<Pixels>,
+    /// The center of the hitbox, to pick the nearest of overlapping areas.
+    center: Point<Pixels>,
+}
+
 #[cfg(any(test, feature = "test-support"))]
 impl HitboxId {
     /// A placeholder HitboxId exclusively for integration testing API's that
@@ -1068,6 +1079,7 @@ pub(crate) struct Frame {
     pub(crate) dispatch_tree: DispatchTree,
     pub(crate) scene: Scene,
     pub(crate) hitboxes: Vec<Hitbox>,
+    pub(crate) touch_targets: Vec<TouchTarget>,
     pub(crate) window_control_hitboxes: Vec<(WindowControlArea, Hitbox)>,
     pub(crate) deferred_draws: Vec<DeferredDraw>,
     pub(crate) input_handlers: Vec<Option<PlatformInputHandler>>,
@@ -1088,6 +1100,7 @@ pub(crate) struct Frame {
 #[derive(Clone, Default)]
 pub(crate) struct PrepaintStateIndex {
     hitboxes_index: usize,
+    touch_targets_index: usize,
     tooltips_index: usize,
     deferred_draws_index: usize,
     dispatch_tree_index: usize,
@@ -1126,6 +1139,7 @@ impl Frame {
             dispatch_tree,
             scene: Scene::default(),
             hitboxes: Vec::new(),
+            touch_targets: Vec::new(),
             window_control_hitboxes: Vec::new(),
             deferred_draws: Vec::new(),
             input_handlers: Vec::new(),
@@ -1158,6 +1172,7 @@ impl Frame {
         self.cursor_styles.clear();
         self.painted_images.clear();
         self.hitboxes.clear();
+        self.touch_targets.clear();
         self.window_control_hitboxes.clear();
         self.deferred_draws.clear();
         self.tab_stops.clear();
@@ -1194,10 +1209,14 @@ impl Frame {
     pub(crate) fn hit_test(&self, position: Point<Pixels>) -> HitTest {
         let mut set_hover_hitbox_count = false;
         let mut hit_test = HitTest::default();
-        for hitbox in self.hitboxes.iter().rev() {
+        // The indices in `self.hitboxes`, which is in paint order, of the hitboxes in `hit_test`.
+        let mut indices = SmallVec::<[usize; 8]>::new();
+        let mut blocking_index = None;
+        for (index, hitbox) in self.hitboxes.iter().enumerate().rev() {
             let bounds = hitbox.bounds.intersect(&hitbox.content_mask.bounds);
             if bounds.contains(&position) {
                 hit_test.ids.push(hitbox.id);
+                indices.push(index);
                 if !set_hover_hitbox_count
                     && hitbox.behavior == HitboxBehavior::BlockMouseExceptScroll
                 {
@@ -1205,6 +1224,7 @@ impl Frame {
                     set_hover_hitbox_count = true;
                 }
                 if hitbox.behavior == HitboxBehavior::BlockMouse {
+                    blocking_index = Some(index);
                     break;
                 }
             }
@@ -1212,7 +1232,61 @@ impl Frame {
         if !set_hover_hitbox_count {
             hit_test.hover_hitbox_count = hit_test.ids.len();
         }
+        self.add_touch_target(position, &indices, blocking_index, &mut hit_test);
         hit_test
+    }
+
+    /// Adds to `hit_test` the hitbox whose touch target takes `position`, if any. A touch
+    /// target only takes positions outside of every hitbox that has one, and in front of the
+    /// hitbox that blocks the mouse there. Of several touch targets, the one whose hitbox has
+    /// the nearest center takes the position.
+    fn add_touch_target(
+        &self,
+        position: Point<Pixels>,
+        indices: &[usize],
+        blocking_index: Option<usize>,
+        hit_test: &mut HitTest,
+    ) {
+        if self.touch_targets.is_empty()
+            || self
+                .touch_targets
+                .iter()
+                .any(|target| hit_test.ids.contains(&target.hitbox_id))
+        {
+            return;
+        }
+        let distance = |target: &TouchTarget| {
+            let offset = target.center - position;
+            offset.x.0 * offset.x.0 + offset.y.0 * offset.y.0
+        };
+        let Some((target_index, target)) = self
+            .touch_targets
+            .iter()
+            .filter(|target| target.bounds.contains(&position))
+            .filter_map(|target| {
+                let index = self
+                    .hitboxes
+                    .iter()
+                    .rposition(|hitbox| hitbox.id == target.hitbox_id)?;
+                blocking_index
+                    .is_none_or(|blocking_index| index > blocking_index)
+                    .then_some((index, target))
+            })
+            .min_by(|(_, a), (_, b)| distance(a).total_cmp(&distance(b)))
+        else {
+            return;
+        };
+        // Hit tests list hitboxes from front to back, that is from the last painted.
+        let index = indices
+            .iter()
+            .position(|index| *index < target_index)
+            .unwrap_or(indices.len());
+        // The hitbox is hovered unless it is behind one that blocks the mouse except for scrolling.
+        if index < hit_test.hover_hitbox_count || hit_test.hover_hitbox_count == hit_test.ids.len()
+        {
+            hit_test.hover_hitbox_count += 1;
+        }
+        hit_test.ids.insert(index, target.hitbox_id);
     }
 
     pub(crate) fn focus_path(&self) -> SmallVec<[FocusId; 8]> {
@@ -4848,6 +4922,7 @@ impl Window {
     pub(crate) fn prepaint_index(&self) -> PrepaintStateIndex {
         PrepaintStateIndex {
             hitboxes_index: self.next_frame.hitboxes.len(),
+            touch_targets_index: self.next_frame.touch_targets.len(),
             tooltips_index: self.next_frame.tooltip_requests.len(),
             deferred_draws_index: self.next_frame.deferred_draws.len(),
             dispatch_tree_index: self.next_frame.dispatch_tree.len(),
@@ -4859,6 +4934,12 @@ impl Window {
     pub(crate) fn reuse_prepaint(&mut self, range: Range<PrepaintStateIndex>) {
         self.next_frame.hitboxes.extend(
             self.rendered_frame.hitboxes[range.start.hitboxes_index..range.end.hitboxes_index]
+                .iter()
+                .cloned(),
+        );
+        self.next_frame.touch_targets.extend(
+            self.rendered_frame.touch_targets
+                [range.start.touch_targets_index..range.end.touch_targets_index]
                 .iter()
                 .cloned(),
         );
@@ -5107,6 +5188,9 @@ impl Window {
         let result = f(self);
         if result.is_err() {
             self.next_frame.hitboxes.truncate(index.hitboxes_index);
+            self.next_frame
+                .touch_targets
+                .truncate(index.touch_targets_index);
             self.next_frame
                 .tooltip_requests
                 .truncate(index.tooltips_index);
@@ -6381,6 +6465,34 @@ impl Window {
         };
         self.next_frame.hitboxes.push(hitbox.clone());
         hitbox
+    }
+
+    /// Lets `hitbox` take touches around it, in an area of `min_size` centered on it, without
+    /// changing its bounds. Elements give small controls such an area when the pointer is
+    /// coarse, see [`Window::primary_pointer_is_coarse`].
+    ///
+    /// A position in that area reaches the hitbox only when it lies outside of every hitbox
+    /// that has a touch target, so that neighbors keep the positions they cover. Of several
+    /// touch targets at a position, the one whose hitbox has the nearest center takes it. The
+    /// area does not extend beyond the content mask of the hitbox, and the hitbox stays
+    /// behind the hitboxes in front of it that block the mouse.
+    ///
+    /// This method should only be called as part of the prepaint phase of element drawing.
+    pub fn insert_touch_target(&mut self, hitbox: &Hitbox, min_size: Size<Pixels>) {
+        self.invalidator.debug_assert_prepaint();
+
+        let size = size(
+            hitbox.bounds.size.width.max(min_size.width),
+            hitbox.bounds.size.height.max(min_size.height),
+        );
+        let center = hitbox.bounds.center();
+        let bounds = Bounds::new(center - point(size.width / 2., size.height / 2.), size)
+            .intersect(&hitbox.content_mask.bounds);
+        self.next_frame.touch_targets.push(TouchTarget {
+            hitbox_id: hitbox.id,
+            bounds,
+            center,
+        });
     }
 
     /// Set a hitbox which will act as a control area of the platform window.
