@@ -52,6 +52,7 @@ renames **Unreleased** to the version and date, and starts a new empty
 
 ### Added
 
+- gpui_platform_ios: `ios::set_leading_navigation_bar_item` sets the leading item of a window's navigation bar, such as a back button, which iOS shows in the vertical bar on the side of an iPhone Duo.
 - gpui_platform_ios: `NativeView` shows a `UIView` inside a window. The view shows above the window's GPUI content and takes the touches over it, and GPUI's focus doesn't give it keyboard input.
 - gpui: `TestAppContext::simulate_window_insets_change` and `VisualTestContext::simulate_insets_change` report new window insets, such as a safe area, to a test window.
 - gpui: Add `FontFaceInfo`, which a platform text system builds from a face's OpenType tables, given the `ColorGlyphSupport` of its rasterizer, to tell which glyphs to shape as emoji and which `FallbackFontClass` the face reports missing glyphs with. The macOS, Windows, Linux and web text systems all use it. `FallbackFontClass` now implements `Default`. ([#430](https://github.com/zed-industries/gpui/pull/430))
@@ -65,6 +66,7 @@ renames **Unreleased** to the version and date, and starts a new empty
 
 ### Changed
 
+- gpui_platform_ios: A `UINavigationController` hosts the view controller of each window. Its navigation bar shows only in the vertical bar of iOS 27.1 and later, and stays hidden elsewhere. Window insets come from the safe area of the `UIWindow`, which leaves out the navigation bar.
 - gpui_renderer_wgpu: On Linux, a window's first GPU context is tried on a Vulkan-only `wgpu` instance before the `VULKAN | GL` one, and kept when it picks a hardware GPU the full selection would also pick: the GL backend's EGL and Mesa software stack are no longer loaded on machines with a hardware Vulkan GPU. Without one, or with `GPUI_DEVICE_ID` set, selection is as before. ([#452](https://github.com/zed-industries/gpui/pull/452))
 - gpui_platform_windows: Glyphs are shaped as emoji when the font's `COLR` table has version 0 layers for them, the only color glyphs DirectWrite is asked to draw. Glyphs with only `CBDT`, `sbix`, `SVG` or PNG images are drawn as text in the text color instead of as a black mask. Layout no longer calls `TranslateColorGlyphRun` for every glyph of a color font. ([#430](https://github.com/zed-industries/gpui/pull/430))
 - gpui_platform_macos, gpui_platform_windows: `App::on_missing_glyphs` reports a font as monospace when its `post` table sets `isFixedPitch`, as on Linux and the web, instead of asking Core Text or DirectWrite. ([#430](https://github.com/zed-industries/gpui/pull/430))

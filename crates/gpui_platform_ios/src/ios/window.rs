@@ -13,6 +13,7 @@ use super::events::*;
 use super::native_views::NativeViews;
 use super::text_input::TextInputView;
 use super::{CallbackSlot, IosDisplay, platform::IosPlatformState};
+use anyhow::Context as _;
 use gpui::{
     AnyWindowHandle, BackGestureEvent, BackGesturePhase, Bounds, Capslock, Corners, DevicePixels,
     DispatchEventResult, DisplayId, Edges, GpuSpecs, Modifiers, Pixels, PlatformAtlas,
@@ -32,7 +33,8 @@ use objc2::{
 };
 use objc2_core_foundation::{CGPoint, CGRect, CGSize};
 use objc2_foundation::{
-    NSArray, NSNotification, NSNotificationCenter, NSObjectProtocol, NSSet, NSValue,
+    NSArray, NSNotification, NSNotificationCenter, NSObjectProtocol, NSOperationQueue, NSSet,
+    NSString, NSValue,
 };
 use objc2_quartz_core::CAMetalLayer;
 use objc2_ui_kit::{
@@ -40,11 +42,11 @@ use objc2_ui_kit::{
     UIKeyboardWillChangeFrameNotification, UIKeyboardWillHideNotification, UIStatusBarStyle,
 };
 use objc2_ui_kit::{
-    UICornerConfiguration, UICornerRadius, UIEvent, UIGestureRecognizer,
-    UIGestureRecognizerDelegate, UIPanGestureRecognizer, UIRectCorner, UIRectEdge, UIScreen,
-    UIScreenEdgePanGestureRecognizer, UIScrollTypeMask, UITouch, UITraitCollection,
-    UITraitEnvironment, UIUserInterfaceLayoutDirection, UIUserInterfaceStyle, UIView,
-    UIViewAutoresizing, UIViewController, UIWindow, UIWindowScene,
+    UIAction, UIBarButtonItem, UICornerConfiguration, UICornerRadius, UIEvent, UIGestureRecognizer,
+    UIGestureRecognizerDelegate, UIImage, UINavigationController, UIPanGestureRecognizer,
+    UIRectCorner, UIRectEdge, UIScreen, UIScreenEdgePanGestureRecognizer, UIScrollTypeMask,
+    UITouch, UITraitCollection, UITraitEnvironment, UIUserInterfaceLayoutDirection,
+    UIUserInterfaceStyle, UIView, UIViewAutoresizing, UIViewController, UIWindow, UIWindowScene,
 };
 use parking_lot::Mutex;
 use raw_window_handle::{HasDisplayHandle, HasWindowHandle, UiKitDisplayHandle, UiKitWindowHandle};
@@ -116,6 +118,133 @@ impl ViewController {
     }
 }
 
+define_class!(
+    /// Hosts a window's view controller, so that iOS shows the items of its navigation bar,
+    /// such as in the vertical bar on the side of an iPhone Duo.
+    #[unsafe(super = UINavigationController)]
+    #[thread_kind = MainThreadOnly]
+    #[name = "GPUINavigationController"]
+    struct NavigationController;
+
+    impl NavigationController {
+        // A navigation controller takes the status bar style from its navigation bar.
+        #[unsafe(method_id(childViewControllerForStatusBarStyle))]
+        fn child_view_controller_for_status_bar_style(&self) -> Option<Retained<UIViewController>> {
+            self.topViewController()
+        }
+    }
+);
+
+impl NavigationController {
+    fn new(root: &ViewController, main_thread: MainThreadMarker) -> Retained<Self> {
+        let this = Self::alloc(main_thread).set_ivars(());
+        unsafe { msg_send![super(this), initWithRootViewController: root] }
+    }
+}
+
+/// Whether iOS shows bars vertically on a side of the window's scene, as on an iPhone Duo.
+/// Elsewhere, a navigation bar would take a row at the top of the window.
+fn has_vertical_bar(view: &UIView) -> bool {
+    let trait_collection = view.traitCollection();
+    // `verticalBarEdge` arrived in iOS 27.1.
+    let responds: bool =
+        unsafe { msg_send![&*trait_collection, respondsToSelector: sel!(verticalBarEdge)] };
+    if !responds {
+        return false;
+    }
+    let edge: isize = unsafe { msg_send![&*trait_collection, verticalBarEdge] };
+    edge != 0
+}
+
+/// An item of a window's navigation bar, which iOS shows in the vertical bar of an iPhone
+/// Duo. See [`set_leading_navigation_bar_item`].
+pub struct NavigationBarItem {
+    /// The name of the SF Symbol that the item shows.
+    pub system_image: String,
+    /// What the item does, for VoiceOver and for the long press on the item.
+    pub title: String,
+    pub enabled: bool,
+    /// Called when the user presses the item. UIKit calls it outside GPUI's event dispatch,
+    /// so it must not update the app synchronously. Send the press to a task instead.
+    pub on_press: Box<dyn Fn()>,
+}
+
+/// Sets the item at the leading edge of the navigation bar of `window`, such as a back
+/// button, or removes it for `None`. iOS only shows the navigation bar of windows that have
+/// a vertical bar, see [`has_vertical_bar`].
+///
+/// Changing the bar can lay out the window again, which calls into GPUI, so UIKit applies the
+/// change on the next turn of the main run loop. This can therefore be called while GPUI
+/// updates the app, as from `render`.
+pub fn set_leading_navigation_bar_item(
+    window: &impl HasWindowHandle,
+    item: Option<NavigationBarItem>,
+) -> anyhow::Result<()> {
+    let window_handle = window
+        .window_handle()
+        .map_err(|error| anyhow::anyhow!("no window handle: {error}"))?;
+    let raw_window_handle::RawWindowHandle::UiKit(handle) = window_handle.as_raw() else {
+        anyhow::bail!("not a UIKit window");
+    };
+    let view = handle.ui_view.as_ptr().cast_const();
+    let item = RefCell::new(Some(item));
+    let apply = block2::RcBlock::new(move || {
+        if let Some(item) = item.borrow_mut().take() {
+            if let Err(error) = apply_leading_navigation_bar_item(view, item) {
+                log::error!("failed to set the navigation bar item: {error:#}");
+            }
+        }
+    });
+    // SAFETY: The block is live, and the queue copies it.
+    unsafe { NSOperationQueue::mainQueue().addOperationWithBlock(&apply) };
+    Ok(())
+}
+
+fn apply_leading_navigation_bar_item(
+    view: *const c_void,
+    item: Option<NavigationBarItem>,
+) -> anyhow::Result<()> {
+    let main_thread = main_thread_marker().context("UIKit requires the main thread")?;
+    let platform =
+        super::application::current_platform().context("the iOS platform is not running")?;
+    let mut view_controller = None;
+    platform.application.with_windows(|window| {
+        if Retained::as_ptr(&window.view).cast::<c_void>() == view {
+            view_controller = Some(window.view_controller.clone());
+        }
+    });
+    // The window may have closed since the change was requested.
+    let Some(view_controller) = view_controller else {
+        return Ok(());
+    };
+
+    let bar_button_item = item.map(|item| {
+        let on_press = item.on_press;
+        let handler = block2::RcBlock::new(move |_: NonNull<UIAction>| on_press());
+        let image = UIImage::systemImageNamed(&NSString::from_str(&item.system_image));
+        // SAFETY: The handler is a live block, which UIKit copies.
+        let action = unsafe {
+            UIAction::actionWithTitle_image_identifier_handler(
+                &NSString::from_str(&item.title),
+                image.as_deref(),
+                None,
+                block2::RcBlock::as_ptr(&handler),
+                main_thread,
+            )
+        };
+        let bar_button_item = UIBarButtonItem::initWithPrimaryAction(
+            UIBarButtonItem::alloc(main_thread),
+            Some(&action),
+        );
+        bar_button_item.setEnabled(item.enabled);
+        bar_button_item
+    });
+    view_controller
+        .navigationItem()
+        .setLeftBarButtonItem(bar_button_item.as_deref());
+    Ok(())
+}
+
 /// Set the iOS status bar content style (light or dark text/icons).
 ///
 /// This updates the stored style and asks the root view controller
@@ -133,7 +262,9 @@ pub fn set_status_bar_style(style: crate::StatusBarContentStyle) {
     // Keep its single-application behavior without making runtime events global.
     if let Some(platform) = super::application::current_platform() {
         platform.application.with_windows(|window| {
-            window.view_controller.setNeedsStatusBarAppearanceUpdate();
+            window
+                .navigation_controller
+                .setNeedsStatusBarAppearanceUpdate();
         });
     }
 }
@@ -165,6 +296,8 @@ define_class!(
                     self.ivars()
                         .with_window(IosWindowState::notify_appearance_changed);
                 }
+                self.ivars()
+                    .with_window(IosWindowState::update_navigation_bar_visibility);
             }
         }
 
@@ -246,6 +379,8 @@ pub(crate) struct IosWindowState {
     window: Retained<UIWindow>,
     /// The UIViewController
     view_controller: Retained<ViewController>,
+    /// The root view controller of the window, which hosts `view_controller`.
+    navigation_controller: Retained<NavigationController>,
     /// The Metal-backed UIView
     view: Retained<MetalView>,
     /// The hidden text input view for keyboard input
@@ -403,7 +538,9 @@ impl IosWindow {
 
         let view_controller = ViewController::new(main_thread);
         view_controller.setView(Some(&view));
-        window.setRootViewController(Some(&view_controller));
+        let navigation_controller = NavigationController::new(&view_controller, main_thread);
+        navigation_controller.setNavigationBarHidden(!has_vertical_bar(&view));
+        window.setRootViewController(Some(&navigation_controller));
 
         // Make the window visible
         window.makeKeyAndVisible();
@@ -424,6 +561,7 @@ impl IosWindow {
             display_changed_callback: CallbackSlot::default(),
             window,
             view_controller,
+            navigation_controller,
             view,
             text_input_view,
             bounds: Cell::new(screen_bounds),
@@ -475,7 +613,15 @@ impl IosWindowState {
     pub(super) fn attach_to_scene(&self, scene: &UIWindowScene) {
         self.window.setWindowScene(Some(scene));
         self.window.makeKeyAndVisible();
+        self.update_navigation_bar_visibility();
         self.handle_layout_change();
+    }
+
+    fn update_navigation_bar_visibility(&self) {
+        let hidden = !has_vertical_bar(&self.view);
+        if self.navigation_controller.isNavigationBarHidden() != hidden {
+            self.navigation_controller.setNavigationBarHidden(hidden);
+        }
     }
 
     fn register_keyboard_observers(self: &Rc<Self>) {
@@ -650,13 +796,17 @@ impl IosWindowState {
         });
     }
 
-    /// Query the safe area insets from the UIView.
+    /// Query the safe area insets of the UIWindow.
     ///
     /// Returns `(top, bottom, left, right)` in logical points.
     /// These represent the areas occupied by system UI (status bar,
     /// home indicator, camera notch) that content should avoid.
+    ///
+    /// The insets of the view also include the navigation bar of the navigation controller,
+    /// which takes no room: it is hidden without a vertical bar, and shows its items in the
+    /// vertical bar otherwise. It still sits below where a horizontal status bar would be.
     fn safe_area_insets(&self) -> (f32, f32, f32, f32) {
-        let insets = self.view.safeAreaInsets();
+        let insets = self.window.safeAreaInsets();
         (
             insets.top as f32,
             insets.bottom as f32,
