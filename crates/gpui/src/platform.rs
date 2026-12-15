@@ -1186,6 +1186,19 @@ impl WindowInsets {
             left: self.safe_area.left.max(self.ime.left),
         }
     }
+
+    /// How far from the side edge of the window a horizontal line at `distance` from the top
+    /// or bottom edge enters the visible area, given the rounded `corner` of the display that
+    /// it passes, one of the four corners. Zero where the display has no rounded corner, and
+    /// beyond the radius of the corner.
+    pub fn rounded_corner_inset(&self, corner: crate::Anchor, distance: Pixels) -> Pixels {
+        let radius = self.corner_radii.corner(corner).max(Pixels::ZERO);
+        if distance >= radius {
+            return Pixels::ZERO;
+        }
+        let offset = radius - distance.max(Pixels::ZERO);
+        radius - px((radius.0 * radius.0 - offset.0 * offset.0).sqrt())
+    }
 }
 
 /// A change in the state of the focused text input.
@@ -3820,6 +3833,39 @@ impl From<String> for ClipboardString {
             text: value,
             metadata: None,
         }
+    }
+}
+
+#[cfg(test)]
+mod window_insets_tests {
+    use super::*;
+    use crate::Anchor;
+
+    #[test]
+    fn test_rounded_corner_inset() {
+        let insets = WindowInsets {
+            corner_radii: Corners {
+                top_left: px(8.),
+                bottom_left: px(55.),
+                ..Default::default()
+            },
+            ..Default::default()
+        };
+        // On the edge, the corner takes its whole radius.
+        assert_eq!(
+            insets.rounded_corner_inset(Anchor::BottomLeft, px(0.)),
+            px(55.)
+        );
+        // 15 points from the edge, the curve is 17.25 points from the side.
+        let inset = insets.rounded_corner_inset(Anchor::BottomLeft, px(15.));
+        assert!((inset.0 - (55. - (55f32 * 55. - 40. * 40.).sqrt())).abs() < 0.001);
+        assert!(inset > px(17.) && inset < px(18.));
+        // Beyond the radius, and in square corners, nothing is cut.
+        assert_eq!(insets.rounded_corner_inset(Anchor::TopLeft, px(8.)), px(0.));
+        assert_eq!(
+            insets.rounded_corner_inset(Anchor::TopRight, px(0.)),
+            px(0.)
+        );
     }
 }
 
