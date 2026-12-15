@@ -14,18 +14,18 @@ use crate::{
     Edges, Effect, Entity, EntityId, EventEmitter, FileDropEvent, FontId, Global, GlobalElementId,
     GlyphId, GpuSpecs, Hsla, ImageId, InputHandler, InputPreference, IsZero, KeyBinding,
     KeyContext, KeyDownEvent, KeyEvent, Keystroke, KeystrokeEvent, LayoutId, LineLayoutIndex,
-    Modifiers, ModifiersChangedEvent, MonochromeSprite, MouseButton, MouseEvent, MouseMoveEvent,
-    MouseUpEvent, PaintedPath, Path, PathHash, Pixels, PlatformAtlas, PlatformDisplay,
-    PlatformInput, PlatformInputHandler, PlatformWindow, Point, PolychromeSprite, Priority,
-    PromptButton, PromptLevel, Quad, Render, RenderGlyphParams, RenderImage, RenderImageParams,
-    RenderSvgParams, Replay, ResizeEdge, SMOOTH_SVG_SCALE_FACTOR, SUBPIXEL_VARIANTS_X,
-    SUBPIXEL_VARIANTS_Y, ScaledPixels, Scene, Shadow, SharedString, Size, SpriteAnimation,
-    SpriteAnimationId, StrikethroughStyle, Style, SubpixelSprite, Subscription, SystemWindowTab,
-    SystemWindowTabController, TabStopMap, Task, TextInputConfiguration, TextInputStateChange,
-    TextRenderingMode, TextStyle, TextStyleRefinement, ThermalState, TransformationMatrix,
-    Underline, UnderlineStyle, WindowAppearance, WindowBackgroundAppearance, WindowBounds,
-    WindowControls, WindowDecorations, WindowInsets, WindowOptions, WindowParams, WindowTextSystem,
-    WindowVisibility, point, prelude::*, px, rems, size, transparent_black,
+    Modifiers, ModifiersChangedEvent, MonochromeSprite, MouseButton, MouseDownEvent, MouseEvent,
+    MouseMoveEvent, MouseUpEvent, PaintedPath, Path, PathHash, Pixels, PlatformAtlas,
+    PlatformDisplay, PlatformInput, PlatformInputHandler, PlatformWindow, Point, PolychromeSprite,
+    Priority, PromptButton, PromptLevel, Quad, Render, RenderGlyphParams, RenderImage,
+    RenderImageParams, RenderSvgParams, Replay, ResizeEdge, SMOOTH_SVG_SCALE_FACTOR,
+    SUBPIXEL_VARIANTS_X, SUBPIXEL_VARIANTS_Y, ScaledPixels, Scene, Shadow, SharedString, Size,
+    SpriteAnimation, SpriteAnimationId, StrikethroughStyle, Style, SubpixelSprite, Subscription,
+    SystemWindowTab, SystemWindowTabController, TabStopMap, Task, TextInputConfiguration,
+    TextInputStateChange, TextRenderingMode, TextStyle, TextStyleRefinement, ThermalState,
+    TransformationMatrix, Underline, UnderlineStyle, WindowAppearance, WindowBackgroundAppearance,
+    WindowBounds, WindowControls, WindowDecorations, WindowInsets, WindowOptions, WindowParams,
+    WindowTextSystem, WindowVisibility, point, prelude::*, px, rems, size, transparent_black,
 };
 
 use crate::gestures::{GestureTuning, RecognizedTouchGesture, TouchGestureRecognizer};
@@ -1695,6 +1695,10 @@ pub struct Window {
     /// [`Self::drag_with_long_press`]. The long press then keeps reporting its moves even if
     /// no element claims it.
     pub(crate) long_press_can_drag: bool,
+    /// Shows the tooltip of the element under a long press that is starting, if neither a long
+    /// press listener nor the secondary click that follows handles it, see
+    /// [`Self::click_secondary_with_long_press`].
+    pub(crate) long_press_tooltip: Option<Box<dyn FnOnce(&mut Window, &mut App)>>,
     pub(crate) refreshing: bool,
     pub(crate) activation_observers: SingleSubscriberSet<AnyObserver>,
     pub(crate) focus: Option<FocusId>,
@@ -2900,6 +2904,7 @@ impl Window {
             long_press_timer: None,
             long_press_capture: None,
             long_press_can_drag: false,
+            long_press_tooltip: None,
             refreshing: false,
             activation_observers: SingleSubscriberSet::new(),
             focus: None,
@@ -6973,6 +6978,11 @@ impl Window {
         } else if let Some(touch_event) = event.touch_event() {
             self.dispatch_touch_event(touch_event, cx);
         }
+        if let PlatformInput::LongPress(long_press) = &event
+            && long_press.phase == crate::TouchPhase::Started
+        {
+            self.click_secondary_with_long_press(long_press, cx);
+        }
         if let PlatformInput::LongPress(long_press) = &event {
             match long_press.phase {
                 crate::TouchPhase::Started if !self.default_prevented => {
@@ -7134,6 +7144,7 @@ impl Window {
                 }
                 self.dispatch_mouse_event(&long_press, cx);
                 if started {
+                    self.click_secondary_with_long_press(&long_press, cx);
                     // A long press that can drag an element keeps reporting its moves.
                     let claimed = self.default_prevented || self.long_press_can_drag;
                     self.touch_gestures.resolve_long_press(claimed);
@@ -7170,6 +7181,49 @@ impl Window {
             })
             .log_err();
         }));
+    }
+
+    /// Once a long press has started, if no element claimed it, clicks with the secondary button
+    /// where it started, as iPadOS and browsers open context menus on touch screens. The click
+    /// claims the long press, so that lifting the finger does not tap. Only a long press whose
+    /// secondary click no listener handles by stopping its propagation, as context menus do,
+    /// shows the tooltip of the element under it, so that context menus come first. Preventing
+    /// the default does not count, because focusable elements do it on every mouse down.
+    fn click_secondary_with_long_press(
+        &mut self,
+        long_press: &crate::LongPressEvent,
+        cx: &mut App,
+    ) {
+        let show_tooltip = self.long_press_tooltip.take();
+        if self.default_prevented {
+            return;
+        }
+        let position = long_press.start_position;
+        let mouse_down = MouseDownEvent {
+            button: MouseButton::Right,
+            position,
+            modifiers: self.modifiers,
+            click_count: 1,
+            first_mouse: false,
+        };
+        let mouse_up = MouseUpEvent {
+            button: MouseButton::Right,
+            position,
+            modifiers: self.modifiers,
+            click_count: 1,
+        };
+        self.mouse_position = position;
+        let propagate_event = cx.propagate_event;
+        cx.propagate_event = true;
+        self.dispatch_mouse_event(&mouse_down, cx);
+        let handled = !cx.propagate_event;
+        cx.propagate_event = true;
+        self.dispatch_mouse_event(&mouse_up, cx);
+        cx.propagate_event = propagate_event;
+        self.default_prevented = true;
+        if !handled && let Some(show_tooltip) = show_tooltip {
+            show_tooltip(self, cx);
+        }
     }
 
     fn schedule_touch_momentum_tick(&mut self) {
@@ -11240,16 +11294,22 @@ mod tests {
     }
 
     #[gpui::test]
-    fn long_press_is_claimed_only_when_started_prevents_default(cx: &mut TestAppContext) {
+    fn long_press_is_captured_only_when_started_prevents_default(cx: &mut TestAppContext) {
         for response in [
             LongPressResponse::PreventDefault,
             LongPressResponse::StopPropagation,
             LongPressResponse::None,
         ] {
             let phases = Rc::new(RefCell::new(Vec::new()));
+            let mouse_downs = Rc::new(RefCell::new(Vec::new()));
             let window = cx.add_window({
                 let phases = phases.clone();
-                move |_, _| LongPressListener { phases, response }
+                let mouse_downs = mouse_downs.clone();
+                move |_, _| LongPressListener {
+                    phases,
+                    mouse_downs,
+                    response,
+                }
             });
             dispatch_touch(window, cx, TouchId(1), TouchPhase::Started, 0.);
             cx.executor().advance_clock(Duration::from_millis(501));
@@ -11270,16 +11330,59 @@ mod tests {
                 })
                 .unwrap();
 
-            let phases = phases.borrow();
+            // Either the listener or the secondary click claims the long press, which then
+            // reports its moves and lifts without tapping.
+            assert_eq!(
+                phases.borrow().as_slice(),
+                [TouchPhase::Started, TouchPhase::Moved, TouchPhase::Ended]
+            );
             if response == LongPressResponse::PreventDefault {
-                assert_eq!(
-                    phases.as_slice(),
-                    [TouchPhase::Started, TouchPhase::Moved, TouchPhase::Ended]
-                );
+                assert_eq!(mouse_downs.borrow().as_slice(), []);
             } else {
-                assert_eq!(phases.as_slice(), [TouchPhase::Started]);
+                assert_eq!(mouse_downs.borrow().as_slice(), [MouseButton::Right]);
             }
         }
+    }
+
+    #[gpui::test]
+    fn unclaimed_long_press_clicks_secondary_button_where_it_started(cx: &mut TestAppContext) {
+        let phases = Rc::new(RefCell::new(Vec::new()));
+        let mouse_downs = Rc::new(RefCell::new(Vec::new()));
+        let window = cx.add_window({
+            let phases = phases.clone();
+            let mouse_downs = mouse_downs.clone();
+            move |_, _| LongPressListener {
+                phases,
+                mouse_downs,
+                response: LongPressResponse::None,
+            }
+        });
+
+        // A tap still clicks the primary button.
+        dispatch_touch(window, cx, TouchId(1), TouchPhase::Started, 5.);
+        dispatch_touch(window, cx, TouchId(1), TouchPhase::Ended, 5.);
+        assert_eq!(mouse_downs.borrow().as_slice(), [MouseButton::Left]);
+        mouse_downs.borrow_mut().clear();
+        cx.executor().advance_clock(Duration::from_secs(1));
+
+        dispatch_touch(window, cx, TouchId(2), TouchPhase::Started, 5.);
+        cx.executor().advance_clock(Duration::from_millis(501));
+        cx.executor().run_until_parked();
+        assert_eq!(mouse_downs.borrow().as_slice(), [MouseButton::Right]);
+        window
+            .update(cx, |_, window, _| {
+                assert_eq!(window.mouse_position(), point(px(5.), px(0.)));
+            })
+            .unwrap();
+
+        // The click claims the long press, so lifting the finger does not tap.
+        dispatch_touch(window, cx, TouchId(2), TouchPhase::Moved, 40.);
+        dispatch_touch(window, cx, TouchId(2), TouchPhase::Ended, 40.);
+        assert_eq!(mouse_downs.borrow().as_slice(), [MouseButton::Right]);
+        assert_eq!(
+            phases.borrow().as_slice(),
+            [TouchPhase::Started, TouchPhase::Moved, TouchPhase::Ended]
+        );
     }
 
     /// A draggable square and a target to its right that records what is dropped on it.
@@ -11330,10 +11433,13 @@ mod tests {
     #[gpui::test]
     fn stale_default_prevention_does_not_claim_long_press(cx: &mut TestAppContext) {
         let phases = Rc::new(RefCell::new(Vec::new()));
+        let mouse_downs = Rc::new(RefCell::new(Vec::new()));
         let window = cx.add_window({
             let phases = phases.clone();
+            let mouse_downs = mouse_downs.clone();
             move |_, _| LongPressListener {
                 phases,
+                mouse_downs,
                 response: LongPressResponse::None,
             }
         });
@@ -11346,9 +11452,15 @@ mod tests {
         dispatch_touch(window, cx, TouchId(1), TouchPhase::Started, 0.);
         cx.executor().advance_clock(Duration::from_millis(501));
         cx.executor().run_until_parked();
-        dispatch_touch(window, cx, TouchId(1), TouchPhase::Moved, 2.);
 
+        // Nothing captures the long press, so it clicks the secondary button.
+        window
+            .update(cx, |_, window, _| {
+                assert!(window.long_press_capture.is_none());
+            })
+            .unwrap();
         assert_eq!(phases.borrow().as_slice(), [TouchPhase::Started]);
+        assert_eq!(mouse_downs.borrow().as_slice(), [MouseButton::Right]);
     }
 
     #[gpui::test]
@@ -11363,6 +11475,7 @@ mod tests {
                 let phases = phases.clone();
                 move |_, _| LongPressListener {
                     phases,
+                    mouse_downs: Default::default(),
                     response: LongPressResponse::PreventDefault,
                 }
             });
@@ -11382,6 +11495,7 @@ mod tests {
             let phases = phases.clone();
             move |_, _| LongPressListener {
                 phases,
+                mouse_downs: Default::default(),
                 response: LongPressResponse::PreventDefault,
             }
         });
@@ -11860,6 +11974,7 @@ mod tests {
 
     struct LongPressListener {
         phases: Rc<RefCell<Vec<TouchPhase>>>,
+        mouse_downs: Rc<RefCell<Vec<MouseButton>>>,
         response: LongPressResponse,
     }
 
@@ -11867,10 +11982,16 @@ mod tests {
         fn render(&mut self, _window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
             let entity = cx.entity();
             let phases = self.phases.clone();
+            let mouse_downs = self.mouse_downs.clone();
             let response = self.response;
             canvas(
                 |_, _, _| {},
                 move |_, _, window, _| {
+                    window.on_mouse_event(move |event: &MouseDownEvent, phase, _, _| {
+                        if phase == DispatchPhase::Bubble {
+                            mouse_downs.borrow_mut().push(event.button);
+                        }
+                    });
                     window.on_mouse_event(move |event: &LongPressEvent, phase, window, cx| {
                         if phase != DispatchPhase::Bubble {
                             return;

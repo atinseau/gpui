@@ -74,6 +74,7 @@ renames **Unreleased** to the version and date, and starts a new empty
 
 ### Changed
 
+- gpui: On touch screens, a long press that no element claims clicks the secondary button where it started, as iPadOS and browsers open context menus on a long press, so elements that open a menu on a right click open it on a long press too. The long press then reports its moves and lifts without a click. Previously, lifting it clicked the primary button and moving it scrolled. The long press shows the tooltip of the element under it only when no listener stops the propagation of that secondary click, as context menus do, so that context menus come before tooltips.
 - gpui_platform_ios: A window shows its navigation bar whenever the app gives it items, also without a vertical bar, where iOS shows it at the top of the window. Window insets then include the navigation bar in the safe area, and `WindowInsets::bar_items` reports its items. Windows without items keep the navigation bar hidden.
 - gpui: `anchored` elements, such as menus and popovers, fit within `Window::fully_visible_bounds` instead of the whole window, so they stay clear of the safe area and of the software keyboard on iOS and of the parts of a web page that the visual viewport leaves out. Desktop windows have neither, so their anchored elements do not move.
 - gpui: Tooltips no longer show on hover while the last input came from a touch screen, as hover styles already did, so a finger that drags something leaves no tooltip where it lifts. A long press still shows tooltips.

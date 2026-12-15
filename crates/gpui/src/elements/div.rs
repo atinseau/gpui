@@ -3138,6 +3138,12 @@ impl Interactivity {
                     // A finger drags with a long press, which then moves like a mouse with its
                     // button held, see `Window::drag_with_long_press`. The long press may open a
                     // menu that stops its propagation, so the element notes it while capturing.
+                    // The button only counts as held once the finger moves, because a long press
+                    // that nothing claims clicks with the secondary button where it started.
+                    let long_press_drag_start = element_state
+                        .long_press_drag_start
+                        .get_or_insert_with(Default::default)
+                        .clone();
                     window.on_mouse_event({
                         let pending_mouse_down = pending_mouse_down.clone();
                         let hitbox = hitbox.clone();
@@ -3147,7 +3153,7 @@ impl Interactivity {
                             }
                             match event.phase {
                                 TouchPhase::Started if hitbox.is_hovered(window) => {
-                                    *pending_mouse_down.borrow_mut() = Some(MouseDownEvent {
+                                    *long_press_drag_start.borrow_mut() = Some(MouseDownEvent {
                                         button: MouseButton::Left,
                                         position: event.start_position,
                                         modifiers: window.modifiers(),
@@ -3156,11 +3162,17 @@ impl Interactivity {
                                     });
                                     window.long_press_can_drag = true;
                                 }
+                                TouchPhase::Moved => {
+                                    if let Some(mouse_down) = long_press_drag_start.take() {
+                                        *pending_mouse_down.borrow_mut() = Some(mouse_down);
+                                    }
+                                }
                                 // Lifting the finger without dragging does not click.
                                 TouchPhase::Ended | TouchPhase::Cancelled => {
+                                    long_press_drag_start.take();
                                     pending_mouse_down.borrow_mut().take();
                                 }
-                                TouchPhase::Started | TouchPhase::Moved => {}
+                                TouchPhase::Started => {}
                             }
                         }
                     });
@@ -3830,6 +3842,8 @@ pub struct InteractiveElementState {
     pub(crate) hover_state: Option<Rc<RefCell<ElementHoverState>>>,
     pub(crate) hover_listener_state: Option<Rc<RefCell<bool>>>,
     pub(crate) pending_mouse_down: Option<Rc<RefCell<Option<MouseDownEvent>>>>,
+    /// Where a long press that can drag the element started, until the finger first moves.
+    long_press_drag_start: Option<Rc<RefCell<Option<MouseDownEvent>>>>,
     /// Set to the window's [`focus_generation`](crate::Window::focus_generation)
     /// when an Enter/Space keydown is received while this element is focused,
     /// recording that we are waiting for the matching keyup to fire a keyboard
@@ -3983,19 +3997,30 @@ pub(crate) fn register_tooltip_mouse_handlers(
             }
 
             match event.phase {
-                TouchPhase::Started if !window.default_prevented() && check_is_hovered(window) => {
-                    if show_tooltip(
-                        &active_tooltip,
-                        &build_tooltip,
-                        &check_is_hovered_during_prepaint,
-                        Some(long_press_tooltip_active.clone()),
-                        window,
-                        cx,
-                    ) {
-                        long_press_tooltip_active.set(true);
-                        window.prevent_default();
-                        cx.stop_propagation();
-                    }
+                // The window shows the tooltip of the innermost element once it knows that
+                // nothing else handles the long press, see
+                // `Window::click_secondary_with_long_press`.
+                TouchPhase::Started
+                    if !window.default_prevented()
+                        && window.long_press_tooltip.is_none()
+                        && check_is_hovered(window) =>
+                {
+                    let active_tooltip = active_tooltip.clone();
+                    let build_tooltip = build_tooltip.clone();
+                    let check_is_hovered_during_prepaint = check_is_hovered_during_prepaint.clone();
+                    let long_press_tooltip_active = long_press_tooltip_active.clone();
+                    window.long_press_tooltip = Some(Box::new(move |window, cx| {
+                        if show_tooltip(
+                            &active_tooltip,
+                            &build_tooltip,
+                            &check_is_hovered_during_prepaint,
+                            Some(long_press_tooltip_active.clone()),
+                            window,
+                            cx,
+                        ) {
+                            long_press_tooltip_active.set(true);
+                        }
+                    }));
                 }
                 TouchPhase::Ended | TouchPhase::Cancelled
                     if long_press_tooltip_active.replace(false) =>
@@ -4746,10 +4771,11 @@ mod tests {
         assert_eq!(click(95., 95.), Vec::<&str>::new());
     }
 
-    /// A draggable square at the top left, which counts its clicks, and a target to its
-    /// right that records what is dropped on it.
+    /// A draggable square at the top left, which counts its clicks and secondary clicks, and a
+    /// target to its right that records what is dropped on it.
     struct LongPressDragTestView {
         clicks: Rc<Cell<usize>>,
+        secondary_clicks: Rc<Cell<usize>>,
         drops: Rc<RefCell<Vec<&'static str>>>,
     }
 
@@ -4764,6 +4790,7 @@ mod tests {
     impl Render for LongPressDragTestView {
         fn render(&mut self, _: &mut Window, _: &mut Context<Self>) -> impl IntoElement {
             let clicks = self.clicks.clone();
+            let secondary_clicks = self.secondary_clicks.clone();
             let drops = self.drops.clone();
             div()
                 .size_full()
@@ -4773,6 +4800,9 @@ mod tests {
                         .id("square")
                         .size(px(50.))
                         .on_click(move |_, _, _| clicks.set(clicks.get() + 1))
+                        .on_mouse_down(MouseButton::Right, move |_, _, _| {
+                            secondary_clicks.set(secondary_clicks.get() + 1)
+                        })
                         .on_drag("square", |_, _, _, cx| cx.new(|_| DraggedSquare)),
                 )
                 .child(
@@ -4786,11 +4816,17 @@ mod tests {
     #[gpui::test]
     fn test_long_press_drags_and_drops(cx: &mut TestAppContext) {
         let clicks = Rc::new(Cell::new(0));
+        let secondary_clicks = Rc::new(Cell::new(0));
         let drops = Rc::new(RefCell::new(Vec::new()));
         let (_, cx) = cx.add_window_view({
             let clicks = clicks.clone();
+            let secondary_clicks = secondary_clicks.clone();
             let drops = drops.clone();
-            |_, _| LongPressDragTestView { clicks, drops }
+            |_, _| LongPressDragTestView {
+                clicks,
+                secondary_clicks,
+                drops,
+            }
         });
         cx.run_until_parked();
         let long_press = |cx: &mut crate::VisualTestContext, phase, position| {
@@ -4801,14 +4837,17 @@ mod tests {
             });
         };
 
-        // A long press that does not move lifts without clicking or dragging.
+        // A long press clicks the secondary button, and lifts without clicking or dragging.
         long_press(cx, TouchPhase::Started, point(px(25.), px(25.)));
+        assert_eq!(secondary_clicks.get(), 1);
         long_press(cx, TouchPhase::Ended, point(px(25.), px(25.)));
         assert_eq!(clicks.get(), 0);
         assert!(!cx.update(|_, cx| cx.has_active_drag()));
 
-        // A long press that moves drags the square, and lifting the finger drops it.
+        // A long press that moves after its secondary click drags the square, and lifting the
+        // finger drops it.
         long_press(cx, TouchPhase::Started, point(px(25.), px(25.)));
+        assert_eq!(secondary_clicks.get(), 2);
         long_press(cx, TouchPhase::Moved, point(px(60.), px(25.)));
         assert!(cx.update(|_, cx| cx.has_active_drag()));
         long_press(cx, TouchPhase::Moved, point(px(75.), px(25.)));
@@ -4823,6 +4862,66 @@ mod tests {
         long_press(cx, TouchPhase::Cancelled, point(px(60.), px(25.)));
         assert!(!cx.update(|_, cx| cx.has_active_drag()));
         assert_eq!(drops.borrow().len(), 1);
+    }
+
+    /// A square with a tooltip at the top left, which may open a menu on a secondary click, in a
+    /// focusable container that prevents the default of every mouse down.
+    struct LongPressMenuOrTooltipView {
+        opens_menu: bool,
+        menus: Rc<Cell<usize>>,
+        tooltips: Rc<Cell<usize>>,
+        focus_handle: FocusHandle,
+    }
+
+    impl Render for LongPressMenuOrTooltipView {
+        fn render(&mut self, _: &mut Window, _: &mut Context<Self>) -> impl IntoElement {
+            let menus = self.menus.clone();
+            let tooltips = self.tooltips.clone();
+            div().size_full().track_focus(&self.focus_handle).child(
+                div()
+                    .id("square")
+                    .size(px(50.))
+                    .tooltip(move |_, cx| {
+                        tooltips.set(tooltips.get() + 1);
+                        cx.new(|_| TestTooltipView).into()
+                    })
+                    .when(self.opens_menu, |this| {
+                        this.on_mouse_down(MouseButton::Right, move |_, _, cx| {
+                            menus.set(menus.get() + 1);
+                            cx.stop_propagation();
+                        })
+                    }),
+            )
+        }
+    }
+
+    #[gpui::test]
+    fn test_long_press_opens_a_menu_before_a_tooltip(cx: &mut TestAppContext) {
+        for opens_menu in [true, false] {
+            let menus = Rc::new(Cell::new(0));
+            let tooltips = Rc::new(Cell::new(0));
+            let (_, cx) = cx.add_window_view({
+                let menus = menus.clone();
+                let tooltips = tooltips.clone();
+                move |_, cx| LongPressMenuOrTooltipView {
+                    opens_menu,
+                    menus,
+                    tooltips,
+                    focus_handle: cx.focus_handle(),
+                }
+            });
+            cx.run_until_parked();
+            cx.simulate_event(LongPressEvent {
+                phase: TouchPhase::Started,
+                start_position: point(px(25.), px(25.)),
+                position: point(px(25.), px(25.)),
+            });
+            if opens_menu {
+                assert_eq!((menus.get(), tooltips.get()), (1, 0));
+            } else {
+                assert_eq!((menus.get(), tooltips.get()), (0, 1));
+            }
+        }
     }
 
     struct GroupHoverTestView {
