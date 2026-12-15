@@ -49,6 +49,7 @@ pub(crate) struct TestWindowState {
     visual_viewport_callback: Option<Box<dyn FnMut()>>,
     insets: WindowInsets,
     insets_callback: Option<Box<dyn FnMut(WindowInsets)>>,
+    primary_pointer_is_coarse: bool,
     virtual_keyboard_requests: usize,
     virtual_keyboard_dismissals: usize,
     moved_callback: Option<Box<dyn FnMut()>>,
@@ -144,6 +145,7 @@ impl TestWindow {
             visual_viewport_callback: None,
             insets: WindowInsets::default(),
             insets_callback: None,
+            primary_pointer_is_coarse: false,
             virtual_keyboard_requests: 0,
             virtual_keyboard_dismissals: 0,
             moved_callback: None,
@@ -247,6 +249,10 @@ impl TestWindow {
             callback(insets);
             self.0.lock().insets_callback = Some(callback);
         }
+    }
+
+    pub fn simulate_primary_pointer_change(&self, coarse: bool) {
+        self.0.lock().primary_pointer_is_coarse = coarse;
     }
 
     pub fn virtual_keyboard_requests(&self) -> usize {
@@ -417,6 +423,10 @@ impl PlatformWindow for TestWindow {
 
     fn insets(&self) -> WindowInsets {
         self.0.lock().insets.clone()
+    }
+
+    fn primary_pointer_is_coarse(&self) -> bool {
+        self.0.lock().primary_pointer_is_coarse
     }
 
     fn on_insets_changed(&self, callback: Box<dyn FnMut(WindowInsets)>) {

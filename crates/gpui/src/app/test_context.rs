@@ -496,6 +496,19 @@ impl TestAppContext {
             .simulate_insets_change(insets);
     }
 
+    /// Simulates a change in whether the primary pointer of a window is coarse, as on a
+    /// touch screen, and redraws the window.
+    pub fn simulate_window_primary_pointer_change(
+        &mut self,
+        window_handle: AnyWindowHandle,
+        coarse: bool,
+    ) {
+        self.test_window(window_handle)
+            .simulate_primary_pointer_change(coarse);
+        self.update_window(window_handle, |_, window, _| window.refresh())
+            .ok();
+    }
+
     /// Simulates a change in whether the platform is presenting the window.
     pub fn simulate_window_visibility_change(
         &self,
@@ -1053,6 +1066,13 @@ impl VisualTestContext {
     /// Simulates the platform reporting new insets for the window.
     pub fn simulate_insets_change(&self, insets: WindowInsets) {
         self.simulate_window_insets_change(self.window, insets)
+    }
+
+    /// Simulates a change in whether the primary pointer of this window is coarse, as on a
+    /// touch screen, and redraws the window.
+    pub fn simulate_primary_pointer_change(&mut self, coarse: bool) {
+        let window = self.window;
+        self.simulate_window_primary_pointer_change(window, coarse)
     }
 
     /// Simulates a change in whether the platform is presenting this window.

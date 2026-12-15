@@ -839,6 +839,10 @@ impl PlatformWindow for WebWindow {
         self.inner.viewport.borrow().insets.clone()
     }
 
+    fn primary_pointer_is_coarse(&self) -> bool {
+        self.inner.touch_input
+    }
+
     fn text_input_state_changed(&self, change: TextInputStateChange) {
         // React to editability transitions, not each frame: manually dismissing
         // the keyboard must remain effective until another editing gesture.

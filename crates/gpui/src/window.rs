@@ -3583,6 +3583,13 @@ impl Window {
         self.platform_window.insets()
     }
 
+    /// Whether the primary pointer of this window is coarse, such as a finger on a touch
+    /// screen, rather than a mouse or a trackpad. A coarse pointer cannot hover, and needs
+    /// larger targets. This matches the CSS media query `(pointer: coarse)`.
+    pub fn primary_pointer_is_coarse(&self) -> bool {
+        self.platform_window.primary_pointer_is_coarse()
+    }
+
     /// Renders the current frame's scene to a texture and returns the pixel data as an RGBA image.
     /// This does not present the frame to screen - useful for visual testing where we want
     /// to capture what would be rendered without displaying it or requiring the window to be visible.

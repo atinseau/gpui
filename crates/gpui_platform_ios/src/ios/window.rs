@@ -1317,6 +1317,11 @@ impl PlatformWindow for IosWindow {
         self.insets_changed_callback.set(callback);
     }
 
+    /// iOS windows take touches from a finger, also when a pointing device is connected.
+    fn primary_pointer_is_coarse(&self) -> bool {
+        true
+    }
+
     fn show_soft_keyboard(&self) {
         self.show_keyboard();
     }

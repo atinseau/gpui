@@ -53,6 +53,7 @@ renames **Unreleased** to the version and date, and starts a new empty
 
 ### Added
 
+- gpui: `Window::primary_pointer_is_coarse` tells whether the primary pointer of a window is coarse, such as a finger on a touch screen, as the CSS media query `(pointer: coarse)` does. Platform windows report it with `PlatformWindow::primary_pointer_is_coarse`, which defaults to `false`. iOS windows report `true`, and web windows follow the media query. `VisualTestContext::simulate_primary_pointer_change` and `TestAppContext::simulate_window_primary_pointer_change` change it in tests.
 - gpui_platform_ios: `ios::set_trailing_navigation_bar_items` sets the items at the trailing end of a window's navigation bar, which iOS shows in the vertical bar on the side of an iPhone Duo.
 - gpui_platform_ios: `set_menus` shows the application menus in a native menu, behind a "More" item at the end of each window's navigation bar. The menu is rebuilt from the latest menus each time it opens, after `on_will_open_app_menu`, and `on_validate_app_menu_command` enables its items. `get_menus` returns the menus, and `on_app_menu_action` receives the chosen actions.
 - gpui_platform_ios: `WindowInsets::bar_items` reports the navigation bar items that iOS shows in the vertical bar.

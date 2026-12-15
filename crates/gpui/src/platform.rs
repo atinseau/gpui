@@ -1427,6 +1427,13 @@ pub trait PlatformWindow: HasWindowHandle + HasDisplayHandle {
     /// the keyboard animation curve on frame ticks) and is exact at rest.
     fn on_insets_changed(&self, _callback: Box<dyn FnMut(WindowInsets)>) {}
 
+    /// Whether the primary pointer of this window is coarse, such as a finger on a touch
+    /// screen, rather than a mouse or a trackpad. This matches the CSS media query
+    /// `(pointer: coarse)`.
+    fn primary_pointer_is_coarse(&self) -> bool {
+        false
+    }
+
     /// Sets the handler for the system back action (Android back
     /// button/gesture; no source on iOS or desktop).
     fn set_back_handler(&self, _callback: Box<dyn FnMut()>) {}
