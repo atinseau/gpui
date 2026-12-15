@@ -1,3 +1,4 @@
+use super::events::KeyPhase;
 use super::window::{IosWindowState, WindowReference};
 use gpui::{
     Autocapitalize, PlatformInputHandler, TextInputAction, TextInputConfiguration,
@@ -9,7 +10,7 @@ use objc2::{DefinedClass, MainThreadMarker, MainThreadOnly, Message, define_clas
 use objc2_core_foundation::{CGPoint, CGRect, CGSize};
 use objc2_foundation::{
     NSArray, NSAttributedStringKey, NSComparisonResult, NSCopying, NSDictionary,
-    NSObjectNSDelayedPerforming, NSObjectProtocol, NSRange, NSString,
+    NSObjectNSDelayedPerforming, NSObjectProtocol, NSRange, NSSet, NSString,
 };
 use objc2_ui_kit::*;
 use std::{
@@ -172,6 +173,7 @@ define_class!(
                 let previous = self.ivars().reconciling_responder.replace(true);
                 self.resignFirstResponder();
                 self.ivars().reconciling_responder.set(previous);
+                self.ivars().window.with_window(IosWindowState::receive_key_presses);
             }
             if self.ivars().configuration_changed.replace(false) && self.isFirstResponder() {
                 self.reloadInputViews();
@@ -191,6 +193,31 @@ define_class!(
             }
         }
 
+        // Keys go to GPUI first, so that key bindings run. Those that it does not handle go on
+        // to UIKit, which types their text.
+        #[unsafe(method(pressesBegan:withEvent:))]
+        fn presses_began(&self, presses: &NSSet<UIPress>, event: Option<&UIPressesEvent>) {
+            let presses = self.unhandled_presses(presses, KeyPhase::Down);
+            unsafe {
+                let _: () = msg_send![super(self), pressesBegan: &*presses, withEvent: event];
+            }
+        }
+
+        #[unsafe(method(pressesEnded:withEvent:))]
+        fn presses_ended(&self, presses: &NSSet<UIPress>, event: Option<&UIPressesEvent>) {
+            let presses = self.unhandled_presses(presses, KeyPhase::Up);
+            unsafe {
+                let _: () = msg_send![super(self), pressesEnded: &*presses, withEvent: event];
+            }
+        }
+
+        #[unsafe(method(pressesCancelled:withEvent:))]
+        fn presses_cancelled(&self, presses: &NSSet<UIPress>, event: Option<&UIPressesEvent>) {
+            let presses = self.unhandled_presses(presses, KeyPhase::Up);
+            unsafe {
+                let _: () = msg_send![super(self), pressesCancelled: &*presses, withEvent: event];
+            }
+        }
     }
 
     unsafe impl UIKeyInput for TextInputView {
@@ -526,6 +553,17 @@ impl TextInputView {
         // Retaining the token in native objects prevents identity reuse, even
         // after returning to a field or destroying and recreating a responder.
         *self.ivars().session.borrow_mut() = Rc::new(());
+    }
+
+    fn unhandled_presses(
+        &self,
+        presses: &NSSet<UIPress>,
+        phase: KeyPhase,
+    ) -> Retained<NSSet<UIPress>> {
+        self.ivars()
+            .window
+            .with_window(|window| window.handle_presses(presses, phase))
+            .unwrap_or_else(|| presses.retain())
     }
 
     fn with_handler<R>(&self, callback: impl FnOnce(&mut PlatformInputHandler) -> R) -> Option<R> {

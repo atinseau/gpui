@@ -2,11 +2,23 @@
 #[path = "../src/ios/text_input.rs"]
 mod text_input;
 
+#[cfg(target_os = "ios")]
+mod events {
+    #[derive(Clone, Copy, Debug, PartialEq, Eq)]
+    pub(crate) enum KeyPhase {
+        Down,
+        Up,
+    }
+}
+
 // Native protocol construction does not need a GPUI window, renderer, or a
 // second text model. This fixture deliberately has no registered input handler.
 #[cfg(target_os = "ios")]
 mod window {
     use gpui::PlatformInputHandler;
+    use objc2::{Message as _, rc::Retained};
+    use objc2_foundation::NSSet;
+    use objc2_ui_kit::UIPress;
     use std::{
         cell::{Cell, RefCell},
         rc::Weak,
@@ -29,6 +41,17 @@ mod window {
         ) -> Option<R> {
             None
         }
+
+        // The fixture handles no key, so every press goes on to UIKit.
+        pub(crate) fn handle_presses(
+            &self,
+            presses: &NSSet<UIPress>,
+            _phase: crate::events::KeyPhase,
+        ) -> Retained<NSSet<UIPress>> {
+            presses.retain()
+        }
+
+        pub(crate) fn receive_key_presses(&self) {}
     }
 
     #[derive(Default)]

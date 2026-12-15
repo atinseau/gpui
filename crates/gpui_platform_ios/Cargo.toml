@@ -53,11 +53,15 @@ objc2-ui-kit = { workspace = true, features = [
     "UIColor",
     "UIDeferredMenuElement",
     "UIImage",
+    "UIKey",
+    "UIKeyConstants",
     "UIMenu",
     "UIMenuElement",
     "UINavigationController",
     "UINavigationItem",
     "UIPopoverPresentationControllerSourceItem",
+    "UIPress",
+    "UIPressesEvent",
 ] }
 objc2-quartz-core = { workspace = true, features = ["CADisplayLink", "CAFrameRateRange"] }
 objc2-core-foundation = { workspace = true, default-features = true }

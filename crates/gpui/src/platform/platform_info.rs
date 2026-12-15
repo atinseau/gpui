@@ -46,4 +46,24 @@ impl PlatformInfo {
     pub fn is_mac(self) -> bool {
         self.os == OperatingSystem::Mac
     }
+
+    /// Whether the host operating system is one of Apple's, see [`OperatingSystem::is_apple`].
+    pub fn is_apple(self) -> bool {
+        self.os.is_apple()
+    }
+}
+
+impl OperatingSystem {
+    /// Whether this is one of Apple's operating systems, macOS, iOS or iPadOS. Their keyboards
+    /// have a Command key, which takes the role that Control has on other systems.
+    pub fn is_apple(self) -> bool {
+        match self {
+            OperatingSystem::Mac | OperatingSystem::Ios => true,
+            OperatingSystem::Windows
+            | OperatingSystem::Linux
+            | OperatingSystem::FreeBsd
+            | OperatingSystem::Android
+            | OperatingSystem::Unknown => false,
+        }
+    }
 }

@@ -29,7 +29,7 @@ use gpui_platform_apple::{
 use objc2::rc::Retained;
 use objc2::runtime::{AnyClass, AnyObject, ProtocolObject};
 use objc2::{
-    ClassType, DefinedClass, MainThreadMarker, MainThreadOnly, define_class, msg_send, sel,
+    ClassType, DefinedClass, MainThreadMarker, MainThreadOnly, Message, define_class, msg_send, sel,
 };
 use objc2_core_foundation::{CGPoint, CGRect, CGSize};
 use objc2_foundation::{
@@ -46,10 +46,11 @@ use objc2_ui_kit::{
 };
 use objc2_ui_kit::{
     UIAction, UIBarButtonItem, UICornerConfiguration, UICornerRadius, UIEvent, UIGestureRecognizer,
-    UIGestureRecognizerDelegate, UIImage, UINavigationController, UIPanGestureRecognizer,
-    UIRectCorner, UIRectEdge, UIScreen, UIScreenEdgePanGestureRecognizer, UIScrollTypeMask,
-    UITouch, UITraitCollection, UITraitEnvironment, UIUserInterfaceLayoutDirection,
-    UIUserInterfaceStyle, UIView, UIViewAutoresizing, UIViewController, UIWindow, UIWindowScene,
+    UIGestureRecognizerDelegate, UIImage, UINavigationController, UIPanGestureRecognizer, UIPress,
+    UIPressesEvent, UIRectCorner, UIRectEdge, UIScreen, UIScreenEdgePanGestureRecognizer,
+    UIScrollTypeMask, UITouch, UITraitCollection, UITraitEnvironment,
+    UIUserInterfaceLayoutDirection, UIUserInterfaceStyle, UIView, UIViewAutoresizing,
+    UIViewController, UIWindow, UIWindowScene,
 };
 use parking_lot::Mutex;
 use raw_window_handle::{HasDisplayHandle, HasWindowHandle, UiKitDisplayHandle, UiKitWindowHandle};
@@ -111,6 +112,44 @@ define_class!(
             }
             self.ivars().with_window(IosWindowState::handle_layout_change);
         }
+
+        // The view controller takes the keys of a hardware keyboard while no text input does.
+        #[unsafe(method(canBecomeFirstResponder))]
+        fn can_become_first_responder(&self) -> bool {
+            true
+        }
+
+        #[unsafe(method(viewDidAppear:))]
+        fn view_did_appear(&self, animated: bool) {
+            unsafe {
+                let _: () = msg_send![super(self), viewDidAppear: animated];
+            }
+            self.ivars().with_window(IosWindowState::receive_key_presses);
+        }
+
+        #[unsafe(method(pressesBegan:withEvent:))]
+        fn presses_began(&self, presses: &NSSet<UIPress>, event: Option<&UIPressesEvent>) {
+            let presses = self.unhandled_presses(presses, KeyPhase::Down);
+            unsafe {
+                let _: () = msg_send![super(self), pressesBegan: &*presses, withEvent: event];
+            }
+        }
+
+        #[unsafe(method(pressesEnded:withEvent:))]
+        fn presses_ended(&self, presses: &NSSet<UIPress>, event: Option<&UIPressesEvent>) {
+            let presses = self.unhandled_presses(presses, KeyPhase::Up);
+            unsafe {
+                let _: () = msg_send![super(self), pressesEnded: &*presses, withEvent: event];
+            }
+        }
+
+        #[unsafe(method(pressesCancelled:withEvent:))]
+        fn presses_cancelled(&self, presses: &NSSet<UIPress>, event: Option<&UIPressesEvent>) {
+            let presses = self.unhandled_presses(presses, KeyPhase::Up);
+            unsafe {
+                let _: () = msg_send![super(self), pressesCancelled: &*presses, withEvent: event];
+            }
+        }
     }
 );
 
@@ -118,6 +157,22 @@ impl ViewController {
     fn new(main_thread: MainThreadMarker) -> Retained<Self> {
         let this = Self::alloc(main_thread).set_ivars(WindowReference::default());
         unsafe { msg_send![super(this), init] }
+    }
+
+    /// Delivers presses to GPUI while the view controller is the first responder. Otherwise
+    /// they come from the text input view, which already delivered them, on their way up the
+    /// responder chain.
+    fn unhandled_presses(
+        &self,
+        presses: &NSSet<UIPress>,
+        phase: KeyPhase,
+    ) -> Retained<NSSet<UIPress>> {
+        if !self.isFirstResponder() {
+            return presses.retain();
+        }
+        self.ivars()
+            .with_window(|window| window.handle_presses(presses, phase))
+            .unwrap_or_else(|| presses.retain())
     }
 }
 
@@ -1018,6 +1073,53 @@ impl IosWindowState {
         callback: impl FnOnce(&mut PlatformInputHandler) -> R,
     ) -> Option<R> {
         self.input_handler.with(callback)
+    }
+
+    /// Delivers the presses of hardware keyboard keys to GPUI, and returns those that it did not
+    /// handle, which UIKit then gives to the text input and to the next responders. While the
+    /// text input composes text, its keys go to UIKit only, as they go to the input method first
+    /// on macOS.
+    pub(super) fn handle_presses(
+        &self,
+        presses: &NSSet<UIPress>,
+        phase: KeyPhase,
+    ) -> Retained<NSSet<UIPress>> {
+        let composing = self
+            .with_input_handler(|handler| handler.marked_text_range())
+            .flatten()
+            .is_some();
+        let main_thread = self.view.mtm();
+        let unhandled = presses
+            .iter()
+            .filter(|press| {
+                if composing {
+                    return true;
+                }
+                let Some(input) = press
+                    .key(main_thread)
+                    .and_then(|key| key_input(&key, phase))
+                else {
+                    return true;
+                };
+                if let PlatformInput::ModifiersChanged(event) = &input {
+                    self.modifiers.set(event.modifiers);
+                }
+                let handled = self
+                    .input_callback
+                    .with(|callback| !callback(input).propagate)
+                    .unwrap_or(false);
+                !handled
+            })
+            .collect::<Vec<_>>();
+        NSSet::from_retained_slice(&unhandled)
+    }
+
+    /// Makes the view controller the first responder while the text input is not, so that the
+    /// keys of a hardware keyboard reach GPUI without a focused text input.
+    pub(super) fn receive_key_presses(&self) {
+        if !self.text_input_view.isFirstResponder() && !self.view_controller.isFirstResponder() {
+            self.view_controller.becomeFirstResponder();
+        }
     }
 
     /// Notify the window when its UIKit scene becomes active or inactive.

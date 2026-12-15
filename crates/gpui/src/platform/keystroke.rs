@@ -121,7 +121,8 @@ impl Keystroke {
         Self::parse_internal(source, None)
     }
 
-    /// Parses a keystroke, resolving `secondary-` using the supplied host OS.
+    /// Parses a keystroke, resolving `secondary-` using the supplied host OS: Command on
+    /// macOS and iOS, and Control elsewhere.
     pub fn parse_with_os(
         source: &str,
         os: OperatingSystem,
@@ -159,7 +160,7 @@ impl Keystroke {
                 let os = os.ok_or_else(|| InvalidKeystrokeError {
                     keystroke: source.to_owned(),
                 })?;
-                if os == OperatingSystem::Mac {
+                if os.is_apple() {
                     modifiers.platform = true;
                 } else {
                     modifiers.control = true;
@@ -522,10 +523,10 @@ impl Modifiers {
 
     /// Whether the semantically 'secondary' modifier key is pressed.
     ///
-    /// On macOS, this is the command key.
+    /// On macOS and iOS, this is the command key.
     /// On Linux and Windows, this is the control key.
     pub fn secondary(&self, cx: &crate::App) -> bool {
-        if cx.platform_info().is_mac() {
+        if cx.platform_info().is_apple() {
             self.platform
         } else {
             self.control
@@ -556,7 +557,7 @@ impl Modifiers {
 
     /// Returns [`Modifiers`] with just the secondary key pressed.
     pub fn secondary_key(cx: &crate::App) -> Modifiers {
-        if cx.platform_info().is_mac() {
+        if cx.platform_info().is_apple() {
             Modifiers {
                 platform: true,
                 ..Default::default()
@@ -810,4 +811,54 @@ fn unparse(modifiers: &Modifiers, key: &str, os: OperatingSystem) -> String {
     }
     result.push_str(&key);
     result
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::{PlatformInfo, PlatformTarget, TestAppContext};
+
+    const ALL_OPERATING_SYSTEMS: [OperatingSystem; 7] = [
+        OperatingSystem::Mac,
+        OperatingSystem::Ios,
+        OperatingSystem::Windows,
+        OperatingSystem::Linux,
+        OperatingSystem::FreeBsd,
+        OperatingSystem::Android,
+        OperatingSystem::Unknown,
+    ];
+
+    #[test]
+    fn secondary_alias_is_command_on_apple_systems() {
+        for os in ALL_OPERATING_SYSTEMS {
+            let modifiers = Keystroke::parse_with_os("secondary-s", os)
+                .unwrap()
+                .modifiers;
+            assert_eq!(modifiers.platform, os.is_apple(), "{os:?}");
+            assert_eq!(modifiers.control, !os.is_apple(), "{os:?}");
+        }
+    }
+
+    #[crate::test]
+    fn secondary_modifier_is_command_on_apple_systems(cx: &mut TestAppContext) {
+        for os in ALL_OPERATING_SYSTEMS {
+            cx.set_platform_info(PlatformInfo {
+                os,
+                target: PlatformTarget::Native,
+            });
+            cx.update(|cx| {
+                let secondary = Modifiers::secondary_key(cx);
+                assert_eq!(secondary.platform, os.is_apple(), "{os:?}");
+                assert_eq!(secondary.control, !os.is_apple(), "{os:?}");
+                assert!(
+                    Modifiers::command().secondary(cx) == os.is_apple(),
+                    "{os:?}"
+                );
+                assert!(
+                    Modifiers::control().secondary(cx) != os.is_apple(),
+                    "{os:?}"
+                );
+            });
+        }
+    }
 }
