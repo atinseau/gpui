@@ -9,6 +9,7 @@
 //! The window is backed by a UIWindow containing a UIViewController
 //! whose view hosts a CAMetalLayer.
 
+use super::accessibility_elements::{AccessibilityElement, WindowAccessibility};
 use super::events::*;
 use super::native_views::NativeViews;
 use super::text_input::TextInputView;
@@ -426,6 +427,15 @@ define_class!(
             self.ivars()
                 .with_window(|window| window.handle_back_gesture(recognizer));
         }
+
+        // VoiceOver reads the elements of the AccessKit tree of the window instead of the
+        // subviews of this view.
+        #[unsafe(method_id(accessibilityElements))]
+        fn accessibility_elements(&self) -> Option<Retained<NSArray<AccessibilityElement>>> {
+            self.ivars()
+                .with_window(IosWindowState::accessibility_elements)
+                .flatten()
+        }
     }
 
     unsafe impl UIGestureRecognizerDelegate for MetalView {
@@ -526,6 +536,8 @@ pub(crate) struct IosWindowState {
     modifiers: Cell<Modifiers>,
     renderer: Mutex<MetalRenderer>,
     native_views: Rc<NativeViews>,
+    /// The tree and the elements that VoiceOver reads, once GPUI initializes accessibility.
+    accessibility: RefCell<Option<WindowAccessibility>>,
 }
 
 impl IosWindow {
@@ -691,6 +703,7 @@ impl IosWindow {
             modifiers: Cell::new(Modifiers::default()),
             renderer: Mutex::new(renderer),
             native_views: Rc::default(),
+            accessibility: RefCell::new(None),
         };
 
         Ok(Self {
@@ -1130,6 +1143,30 @@ impl IosWindowState {
         }
     }
 
+    /// The elements that VoiceOver reads, of which the first request activates the tree of
+    /// GPUI. `None` until GPUI initializes accessibility.
+    pub(super) fn accessibility_elements(&self) -> Option<Retained<NSArray<AccessibilityElement>>> {
+        let window = self.view.ivars().0.borrow().clone();
+        self.accessibility
+            .borrow_mut()
+            .as_mut()
+            .map(|accessibility| accessibility.elements(&self.view, &window))
+    }
+
+    /// Asks GPUI to perform an action that VoiceOver requests on a node, which it does later.
+    pub(super) fn request_accessibility_action(
+        &self,
+        node: gpui::accesskit::NodeId,
+        action: gpui::accesskit::Action,
+    ) -> bool {
+        let accessibility = self.accessibility.borrow();
+        let Some(accessibility) = accessibility.as_ref() else {
+            return false;
+        };
+        accessibility.request_action(node, action);
+        true
+    }
+
     /// Notify the window when its UIKit scene becomes active or inactive.
     pub(super) fn notify_active_status_change(&self, is_active: bool) {
         log::info!("GPUI iOS: Window active status changed to: {}", is_active);
@@ -1493,6 +1530,17 @@ impl PlatformWindow for IosWindow {
         // SAFETY: Windows run on the main thread, where UIKit reads trait collections.
         unsafe {
             self.view.traitCollection().accessibilityContrast() == UIAccessibilityContrast::High
+        }
+    }
+
+    fn a11y_init(&self, callbacks: gpui::A11yCallbacks) {
+        *self.accessibility.borrow_mut() = Some(WindowAccessibility::new(callbacks));
+    }
+
+    fn a11y_tree_update(&self, tree_update: gpui::accesskit::TreeUpdate) {
+        let window = self.view.ivars().0.borrow().clone();
+        if let Some(accessibility) = self.accessibility.borrow_mut().as_mut() {
+            accessibility.update(tree_update, &self.view, &window);
         }
     }
 

@@ -27,6 +27,11 @@ name = "text_input"
 path = "tests/text_input.rs"
 harness = false
 
+# The accessibility model is plain Rust, which tests run on any platform.
+[dev-dependencies]
+accesskit.workspace = true
+accesskit_consumer.workspace = true
+
 [features]
 runtime_shaders = ["gpui_platform_apple/runtime_shaders"]
 
@@ -37,6 +42,8 @@ objc2-ui-kit = { workspace = true, features = ["UIConversationContext"] }
 slotmap.workspace = true
 
 [target.'cfg(target_os = "ios")'.dependencies]
+accesskit.workspace = true
+accesskit_consumer.workspace = true
 anyhow.workspace = true
 block2.workspace = true
 futures.workspace = true
@@ -47,6 +54,8 @@ objc2.workspace = true
 objc2-foundation = { workspace = true, features = ["NSThread", "NSOperation", "NSUserActivity", "block2"] }
 objc2-ui-kit = { workspace = true, features = [
     "UIAccessibility",
+    "UIAccessibilityConstants",
+    "UIAccessibilityElement",
     "UIAction",
     "UIBarButtonItem",
     "UIBarItem",

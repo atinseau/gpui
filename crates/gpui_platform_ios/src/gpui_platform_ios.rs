@@ -1,15 +1,19 @@
-#![cfg(target_os = "ios")]
 //! Native iOS platform support for GPUI.
 //!
 //! This crate connects GPUI to UIKit, CoreText, and Metal through the shared
 //! Apple renderer. It owns iOS application lifecycle, windowing, native
 //! text input, safe-area and keyboard insets, and raw touch delivery.
 
+#[cfg(any(target_os = "ios", test))]
+mod accessibility;
+#[cfg(target_os = "ios")]
 pub mod ios;
 
+#[cfg(target_os = "ios")]
 pub use ios::{IosPlatform, current_platform};
 
 /// The foreground color used by the iOS status bar.
+#[cfg(target_os = "ios")]
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
 pub enum StatusBarContentStyle {
     /// Light status-bar content for dark backgrounds.

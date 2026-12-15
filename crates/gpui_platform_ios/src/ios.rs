@@ -1,5 +1,6 @@
 //! UIKit-backed implementation details for the iOS GPUI platform.
 
+mod accessibility_elements;
 mod app_menu;
 mod application;
 mod display;
