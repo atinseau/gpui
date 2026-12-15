@@ -573,7 +573,8 @@ impl IosWindow {
         let view_controller = ViewController::new(main_thread);
         view_controller.setView(Some(&view));
         let navigation_controller = NavigationController::new(&view_controller, main_thread);
-        navigation_controller.setNavigationBarHidden(!has_vertical_bar(&view));
+        // The navigation bar shows once the app gives it items.
+        navigation_controller.setNavigationBarHidden(true);
         window.setRootViewController(Some(&navigation_controller));
 
         // Make the window visible
@@ -662,7 +663,15 @@ impl IosWindowState {
     }
 
     fn update_navigation_bar_visibility(&self) {
-        let hidden = !has_vertical_bar(&self.view);
+        let navigation_item = self.view_controller.navigationItem();
+        let has_items = [
+            navigation_item.leftBarButtonItems(),
+            navigation_item.rightBarButtonItems(),
+        ]
+        .into_iter()
+        .flatten()
+        .any(|items| !items.is_empty());
+        let hidden = !has_items;
         if self.navigation_controller.isNavigationBarHidden() != hidden {
             self.navigation_controller.setNavigationBarHidden(hidden);
         }
@@ -698,14 +707,15 @@ impl IosWindowState {
 
     /// Lays out the navigation bar items that changed, and reports where they are.
     fn notify_bar_items_changed(&self) {
+        self.update_navigation_bar_visibility();
         self.window.layoutIfNeeded();
         self.notify_insets_changed();
     }
 
-    /// Where the items of the navigation bar are, in the vertical bar. Items without bounds,
-    /// as when iOS hides the navigation bar, are left out.
+    /// Where the items of the navigation bar are, in the vertical bar or in the navigation bar
+    /// at the top of the window. Items without bounds are left out.
     fn bar_item_bounds(&self) -> Vec<Bounds<Pixels>> {
-        if !has_vertical_bar(&self.view) {
+        if self.navigation_controller.isNavigationBarHidden() {
             return Vec::new();
         }
         let navigation_item = self.view_controller.navigationItem();
@@ -898,17 +908,24 @@ impl IosWindowState {
         });
     }
 
-    /// Query the safe area insets of the UIWindow.
+    /// Query the safe area insets of the window.
     ///
     /// Returns `(top, bottom, left, right)` in logical points.
     /// These represent the areas occupied by system UI (status bar,
-    /// home indicator, camera notch) that content should avoid.
+    /// home indicator, camera notch, navigation bar) that content should avoid.
     ///
-    /// The insets of the view also include the navigation bar of the navigation controller,
-    /// which takes no room: it is hidden without a vertical bar, and shows its items in the
-    /// vertical bar otherwise. It still sits below where a horizontal status bar would be.
+    /// A navigation bar at the top of the window takes room, which the insets of the view
+    /// include. In the vertical bar, it takes no room of its own, but the insets of the view
+    /// still reserve a row below where a horizontal status bar would be, so they come from the
+    /// `UIWindow` instead.
     fn safe_area_insets(&self) -> (f32, f32, f32, f32) {
-        let insets = self.window.safeAreaInsets();
+        let horizontal_navigation_bar =
+            !self.navigation_controller.isNavigationBarHidden() && !has_vertical_bar(&self.view);
+        let insets = if horizontal_navigation_bar {
+            self.view.safeAreaInsets()
+        } else {
+            self.window.safeAreaInsets()
+        };
         (
             insets.top as f32,
             insets.bottom as f32,
