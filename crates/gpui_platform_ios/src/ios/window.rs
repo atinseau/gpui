@@ -38,6 +38,7 @@ use objc2_foundation::{
 };
 use objc2_quartz_core::CAMetalLayer;
 use objc2_ui_kit::NSObjectUIAccessibility as _;
+use objc2_ui_kit::UICoordinateSpace as _;
 use objc2_ui_kit::UIPopoverPresentationControllerSourceItem as _;
 use objc2_ui_kit::{
     NSValueUIGeometryExtensions, UIKeyboardFrameEndUserInfoKey,
@@ -453,7 +454,9 @@ pub(crate) struct IosWindowState {
     keyboard_dismiss_touch: Cell<Option<KeyboardDismissTouch>>,
     /// Where the back gesture an element claimed started, while it runs.
     back_gesture_start: Cell<Option<Point<Pixels>>>,
-    keyboard_height: Cell<f32>,
+    /// Where the software keyboard ends up, in the coordinates of the screen, as its latest
+    /// frame change reported. `None` once it hides.
+    keyboard_frame: Cell<Option<CGRect>>,
     /// Current mouse position (from touch)
     mouse_position: Cell<Point<Pixels>>,
     /// Current modifiers
@@ -620,7 +623,7 @@ impl IosWindow {
             insets_changed_callback: CallbackSlot::default(),
             keyboard_dismiss_touch: Cell::new(None),
             back_gesture_start: Cell::new(None),
-            keyboard_height: Cell::new(0.),
+            keyboard_frame: Cell::new(None),
             mouse_position: Cell::new(Point::default()),
             modifiers: Cell::new(Modifiers::default()),
             renderer: Mutex::new(renderer),
@@ -755,14 +758,14 @@ impl IosWindowState {
                     };
                     let frame = frame_value.CGRectValue();
                     if let Some(window) = window.upgrade() {
-                        window.set_keyboard_height(frame.size.height as f32);
+                        window.set_keyboard_frame(Some(frame));
                     }
                 });
 
             let window = Rc::downgrade(self);
             let hide_block = block2::RcBlock::new(move |_notification: NonNull<NSNotification>| {
                 if let Some(window) = window.upgrade() {
-                    window.set_keyboard_height(0.);
+                    window.set_keyboard_frame(None);
                 }
             });
 
@@ -859,7 +862,7 @@ impl IosWindowState {
     }
 
     fn handle_keyboard_dismiss_touch(&self, event: &TouchEvent) {
-        if self.keyboard_height.get() <= 0. {
+        if self.keyboard_overlap() <= 0. {
             self.keyboard_dismiss_touch.set(None);
             return;
         }
@@ -944,7 +947,7 @@ impl IosWindowState {
                 left: px(left),
             },
             ime: Edges {
-                bottom: px(self.keyboard_height.get()),
+                bottom: px(self.keyboard_overlap()),
                 ..Default::default()
             },
             corner_radii: self.display_corner_radii(),
@@ -974,16 +977,32 @@ impl IosWindowState {
         self.appearance_changed_callback.with(|callback| callback());
     }
 
-    fn set_keyboard_height(&self, height: f32) {
-        let height = height.max(0.);
-        if (self.keyboard_height.get() - height).abs() <= 0.5 {
+    fn set_keyboard_frame(&self, frame: Option<CGRect>) {
+        let previous_overlap = self.keyboard_overlap();
+        self.keyboard_frame.set(frame);
+        let overlap = self.keyboard_overlap();
+        if (previous_overlap - overlap).abs() <= 0.5 {
             return;
         }
-        self.keyboard_height.set(height);
-        if height <= 0. {
+        if overlap <= 0. {
             self.keyboard_dismiss_touch.set(None);
         }
         self.notify_insets_changed();
+    }
+
+    /// How much of the bottom of the view the software keyboard covers. Its frame can lie
+    /// partly or entirely off the screen, such as when a hardware keyboard is attached, and
+    /// the view can change size while the keyboard stays, such as when an iPhone Duo unfolds,
+    /// so this measures the overlap with the current bounds of the view.
+    fn keyboard_overlap(&self) -> f32 {
+        let Some(frame) = self.keyboard_frame.get() else {
+            return 0.;
+        };
+        let screen_space = self.window.screen().coordinateSpace();
+        let frame = self
+            .view
+            .convertRect_fromCoordinateSpace(frame, &screen_space);
+        bottom_overlap(self.view.bounds(), frame)
     }
 
     fn show_keyboard(&self) {
@@ -1076,6 +1095,18 @@ impl IosWindowState {
 /// Whether UIKit can resolve corner configurations, which arrived in iOS 26.
 fn reports_corner_radii(view: &UIView) -> bool {
     view.respondsToSelector(sel!(effectiveRadiusForCorner:))
+}
+
+/// How tall the part of `bounds` that `frame` covers is, both in the same coordinates.
+fn bottom_overlap(bounds: CGRect, frame: CGRect) -> f32 {
+    let overlaps_horizontally = frame.origin.x < bounds.origin.x + bounds.size.width
+        && bounds.origin.x < frame.origin.x + frame.size.width;
+    if !overlaps_horizontally {
+        return 0.;
+    }
+    let top = frame.origin.y.max(bounds.origin.y);
+    let bottom = (frame.origin.y + frame.size.height).min(bounds.origin.y + bounds.size.height);
+    (bottom - top).max(0.) as f32
 }
 
 impl Drop for IosWindow {
@@ -1358,7 +1389,26 @@ impl PlatformWindow for IosWindow {
 
 #[cfg(test)]
 mod tests {
-    use super::CallbackSlot;
+    use super::{CallbackSlot, bottom_overlap};
+    use objc2_core_foundation::{CGPoint, CGRect, CGSize};
+
+    #[test]
+    fn keyboard_covers_only_the_part_of_the_view_it_overlaps() {
+        let rect =
+            |x, y, width, height| CGRect::new(CGPoint::new(x, y), CGSize::new(width, height));
+        let view = rect(0., 0., 669., 951.);
+        // A docked keyboard.
+        assert_eq!(bottom_overlap(view, rect(0., 691., 669., 260.)), 260.);
+        // The keyboard that iOS reports below the screen while a hardware keyboard is attached.
+        assert_eq!(bottom_overlap(view, rect(0., 951., 669., 260.)), 0.);
+        // A keyboard whose frame was reported for a taller view than the current one.
+        assert_eq!(
+            bottom_overlap(rect(0., 0., 466., 678.), rect(0., 691., 669., 260.)),
+            0.
+        );
+        // A keyboard beside the view.
+        assert_eq!(bottom_overlap(view, rect(700., 691., 300., 260.)), 0.);
+    }
 
     #[test]
     fn callback_is_unavailable_during_dispatch_and_restored_afterward() {
