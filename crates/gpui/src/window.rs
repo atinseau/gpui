@@ -1691,6 +1691,10 @@ pub struct Window {
     touch_prediction_enabled: bool,
     long_press_timer: Option<Task<()>>,
     long_press_capture: Option<EntityId>,
+    /// Whether the current long press started on an element that it can drag, see
+    /// [`Self::drag_with_long_press`]. The long press then keeps reporting its moves even if
+    /// no element claims it.
+    pub(crate) long_press_can_drag: bool,
     pub(crate) refreshing: bool,
     pub(crate) activation_observers: SingleSubscriberSet<AnyObserver>,
     pub(crate) focus: Option<FocusId>,
@@ -2895,6 +2899,7 @@ impl Window {
             touch_prediction_enabled: true,
             long_press_timer: None,
             long_press_capture: None,
+            long_press_can_drag: false,
             refreshing: false,
             activation_observers: SingleSubscriberSet::new(),
             focus: None,
@@ -6979,6 +6984,9 @@ impl Window {
                 crate::TouchPhase::Started | crate::TouchPhase::Moved => {}
             }
         }
+        if let PlatformInput::LongPress(long_press) = &event {
+            self.drag_with_long_press(long_press, cx);
+        }
 
         // Must run after the move is dispatched: the platform owns the gesture afterwards, so this
         // is the last chance for drag listeners to see the pointer leave and reset their state.
@@ -7121,14 +7129,19 @@ impl Window {
                     long_press.phase,
                     crate::TouchPhase::Ended | crate::TouchPhase::Cancelled
                 );
+                if started {
+                    self.long_press_can_drag = false;
+                }
                 self.dispatch_mouse_event(&long_press, cx);
                 if started {
-                    let claimed = self.default_prevented;
+                    // A long press that can drag an element keeps reporting its moves.
+                    let claimed = self.default_prevented || self.long_press_can_drag;
                     self.touch_gestures.resolve_long_press(claimed);
-                    if !claimed {
+                    if !self.default_prevented {
                         self.long_press_capture = None;
                     }
                 }
+                self.drag_with_long_press(&long_press, cx);
                 if ended {
                     self.long_press_capture = None;
                 }
@@ -7168,6 +7181,40 @@ impl Window {
                 window.schedule_touch_momentum_tick();
             }
         });
+    }
+
+    /// A finger drags what a long press holds, since it has no button to hold. The long press
+    /// moves like a mouse with its left button held, which lets the element under the start of
+    /// the long press begin dragging, see [`InteractiveElement::on_drag`]. Lifting the finger
+    /// drops what it drags like releasing the button, and a cancelled long press cancels the
+    /// drag. A long press that drags nothing lifts without a click.
+    fn drag_with_long_press(&mut self, long_press: &crate::LongPressEvent, cx: &mut App) {
+        let mouse_event = match long_press.phase {
+            crate::TouchPhase::Started => return,
+            crate::TouchPhase::Moved => PlatformInput::MouseMove(MouseMoveEvent {
+                position: long_press.position,
+                pressed_button: Some(MouseButton::Left),
+                modifiers: self.modifiers,
+            }),
+            crate::TouchPhase::Ended if cx.has_active_drag() => {
+                PlatformInput::MouseUp(MouseUpEvent {
+                    button: MouseButton::Left,
+                    position: long_press.position,
+                    modifiers: self.modifiers,
+                    click_count: 1,
+                })
+            }
+            crate::TouchPhase::Cancelled if cx.has_active_drag() => {
+                cx.active_drag = None;
+                self.refresh();
+                return;
+            }
+            crate::TouchPhase::Ended | crate::TouchPhase::Cancelled => return,
+        };
+        self.mouse_position = long_press.position;
+        if let Some(mouse_event) = mouse_event.mouse_event() {
+            self.dispatch_mouse_event(mouse_event, cx);
+        }
     }
 
     fn dispatch_mouse_event(&mut self, event: &dyn Any, cx: &mut App) {
@@ -11233,6 +11280,51 @@ mod tests {
                 assert_eq!(phases.as_slice(), [TouchPhase::Started]);
             }
         }
+    }
+
+    /// A draggable square and a target to its right that records what is dropped on it.
+    struct TouchDragAndDropView {
+        drops: Rc<RefCell<Vec<&'static str>>>,
+    }
+
+    impl Render for TouchDragAndDropView {
+        fn render(&mut self, _: &mut Window, _: &mut Context<Self>) -> impl IntoElement {
+            let drops = self.drops.clone();
+            div()
+                .size_full()
+                .flex()
+                .child(
+                    div()
+                        .id("square")
+                        .size(px(50.))
+                        .on_drag("square", |_, _, _, cx| cx.new(|_| Empty)),
+                )
+                .child(
+                    div()
+                        .size(px(50.))
+                        .on_drop(move |value: &&'static str, _, _| drops.borrow_mut().push(*value)),
+                )
+        }
+    }
+
+    #[gpui::test]
+    fn long_press_on_a_draggable_element_drags_it(cx: &mut TestAppContext) {
+        let drops = Rc::new(RefCell::new(Vec::new()));
+        let window = cx.add_window({
+            let drops = drops.clone();
+            move |_, _| TouchDragAndDropView { drops }
+        });
+        cx.run_until_parked();
+
+        // Nothing claims the long press, but it keeps reporting moves to drag the square.
+        dispatch_touch(window, cx, TouchId(1), TouchPhase::Started, 25.);
+        cx.executor().advance_clock(Duration::from_millis(501));
+        cx.executor().run_until_parked();
+        dispatch_touch(window, cx, TouchId(1), TouchPhase::Moved, 40.);
+        dispatch_touch(window, cx, TouchId(1), TouchPhase::Moved, 75.);
+        dispatch_touch(window, cx, TouchId(1), TouchPhase::Ended, 75.);
+        assert_eq!(*drops.borrow(), ["square"]);
+        assert!(!cx.update(|cx| cx.has_active_drag()));
     }
 
     #[gpui::test]

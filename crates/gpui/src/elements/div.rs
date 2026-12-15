@@ -3134,6 +3134,38 @@ impl Interactivity {
                     }
                 });
 
+                if drag_listener.is_some() {
+                    // A finger drags with a long press, which then moves like a mouse with its
+                    // button held, see `Window::drag_with_long_press`. The long press may open a
+                    // menu that stops its propagation, so the element notes it while capturing.
+                    window.on_mouse_event({
+                        let pending_mouse_down = pending_mouse_down.clone();
+                        let hitbox = hitbox.clone();
+                        move |event: &LongPressEvent, phase, window, _cx| {
+                            if phase != DispatchPhase::Capture {
+                                return;
+                            }
+                            match event.phase {
+                                TouchPhase::Started if hitbox.is_hovered(window) => {
+                                    *pending_mouse_down.borrow_mut() = Some(MouseDownEvent {
+                                        button: MouseButton::Left,
+                                        position: event.start_position,
+                                        modifiers: window.modifiers(),
+                                        click_count: 1,
+                                        first_mouse: false,
+                                    });
+                                    window.long_press_can_drag = true;
+                                }
+                                // Lifting the finger without dragging does not click.
+                                TouchPhase::Ended | TouchPhase::Cancelled => {
+                                    pending_mouse_down.borrow_mut().take();
+                                }
+                                TouchPhase::Started | TouchPhase::Moved => {}
+                            }
+                        }
+                    });
+                }
+
                 window.on_mouse_event({
                     let pending_mouse_down = pending_mouse_down.clone();
                     let hitbox = hitbox.clone();
@@ -4031,7 +4063,9 @@ fn handle_tooltip_mouse_move(
 
     let action = match active_tooltip.borrow().as_ref() {
         None => {
-            let is_hovered = check_is_hovered(window);
+            // A finger that drags does not hover, as for hover styles. Touches show tooltips
+            // with a long press instead.
+            let is_hovered = !window.last_input_was_touch() && check_is_hovered(window);
             if is_hovered && phase.bubble() {
                 Action::ScheduleShow
             } else {
@@ -4710,6 +4744,85 @@ mod tests {
         assert_eq!(click(60., 108.), ["background"]);
         // Under the overlay that blocks the mouse in front of the left touch target.
         assert_eq!(click(95., 95.), Vec::<&str>::new());
+    }
+
+    /// A draggable square at the top left, which counts its clicks, and a target to its
+    /// right that records what is dropped on it.
+    struct LongPressDragTestView {
+        clicks: Rc<Cell<usize>>,
+        drops: Rc<RefCell<Vec<&'static str>>>,
+    }
+
+    struct DraggedSquare;
+
+    impl Render for DraggedSquare {
+        fn render(&mut self, _: &mut Window, _: &mut Context<Self>) -> impl IntoElement {
+            div().size(px(10.))
+        }
+    }
+
+    impl Render for LongPressDragTestView {
+        fn render(&mut self, _: &mut Window, _: &mut Context<Self>) -> impl IntoElement {
+            let clicks = self.clicks.clone();
+            let drops = self.drops.clone();
+            div()
+                .size_full()
+                .flex()
+                .child(
+                    div()
+                        .id("square")
+                        .size(px(50.))
+                        .on_click(move |_, _, _| clicks.set(clicks.get() + 1))
+                        .on_drag("square", |_, _, _, cx| cx.new(|_| DraggedSquare)),
+                )
+                .child(
+                    div()
+                        .size(px(50.))
+                        .on_drop(move |value: &&'static str, _, _| drops.borrow_mut().push(*value)),
+                )
+        }
+    }
+
+    #[gpui::test]
+    fn test_long_press_drags_and_drops(cx: &mut TestAppContext) {
+        let clicks = Rc::new(Cell::new(0));
+        let drops = Rc::new(RefCell::new(Vec::new()));
+        let (_, cx) = cx.add_window_view({
+            let clicks = clicks.clone();
+            let drops = drops.clone();
+            |_, _| LongPressDragTestView { clicks, drops }
+        });
+        cx.run_until_parked();
+        let long_press = |cx: &mut crate::VisualTestContext, phase, position| {
+            cx.simulate_event(LongPressEvent {
+                phase,
+                start_position: point(px(25.), px(25.)),
+                position,
+            });
+        };
+
+        // A long press that does not move lifts without clicking or dragging.
+        long_press(cx, TouchPhase::Started, point(px(25.), px(25.)));
+        long_press(cx, TouchPhase::Ended, point(px(25.), px(25.)));
+        assert_eq!(clicks.get(), 0);
+        assert!(!cx.update(|_, cx| cx.has_active_drag()));
+
+        // A long press that moves drags the square, and lifting the finger drops it.
+        long_press(cx, TouchPhase::Started, point(px(25.), px(25.)));
+        long_press(cx, TouchPhase::Moved, point(px(60.), px(25.)));
+        assert!(cx.update(|_, cx| cx.has_active_drag()));
+        long_press(cx, TouchPhase::Moved, point(px(75.), px(25.)));
+        long_press(cx, TouchPhase::Ended, point(px(75.), px(25.)));
+        assert_eq!(*drops.borrow(), ["square"]);
+        assert!(!cx.update(|_, cx| cx.has_active_drag()));
+        assert_eq!(clicks.get(), 0);
+
+        // A cancelled long press cancels its drag.
+        long_press(cx, TouchPhase::Started, point(px(25.), px(25.)));
+        long_press(cx, TouchPhase::Moved, point(px(60.), px(25.)));
+        long_press(cx, TouchPhase::Cancelled, point(px(60.), px(25.)));
+        assert!(!cx.update(|_, cx| cx.has_active_drag()));
+        assert_eq!(drops.borrow().len(), 1);
     }
 
     struct GroupHoverTestView {

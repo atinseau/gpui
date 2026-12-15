@@ -53,6 +53,7 @@ renames **Unreleased** to the version and date, and starts a new empty
 
 ### Added
 
+- gpui: On touch screens, a long press on an element with `on_drag` that then moves drags it, and lifting the finger drops it on the element under it, like a mouse with its button held. The long press keeps reporting its moves even when no element claims it, and a long press that drags nothing lifts without a click.
 - gpui: `InteractiveElement::min_touch_target` and `Window::insert_touch_target` let an element take touches around it, in an area of a minimum size centered on it, without changing its layout, such as to give small buttons a target that a finger can hit. A position in that area reaches the element only when it lies outside of every element that has such an area, so neighbors keep their own touches, and the nearest of overlapping areas takes it.
 - gpui: `Window::primary_pointer_is_coarse` tells whether the primary pointer of a window is coarse, such as a finger on a touch screen, as the CSS media query `(pointer: coarse)` does. Platform windows report it with `PlatformWindow::primary_pointer_is_coarse`, which defaults to `false`. iOS windows report `true`, and web windows follow the media query. `VisualTestContext::simulate_primary_pointer_change` and `TestAppContext::simulate_window_primary_pointer_change` change it in tests.
 - gpui_platform_ios: `ios::set_trailing_navigation_bar_items` sets the items at the trailing end of a window's navigation bar, which iOS shows in the vertical bar on the side of an iPhone Duo.
@@ -72,6 +73,7 @@ renames **Unreleased** to the version and date, and starts a new empty
 
 ### Changed
 
+- gpui: Tooltips no longer show on hover while the last input came from a touch screen, as hover styles already did, so a finger that drags something leaves no tooltip where it lifts. A long press still shows tooltips.
 - gpui_platform_ios: A `UINavigationController` hosts the view controller of each window. Its navigation bar shows only in the vertical bar of iOS 27.1 and later, and stays hidden elsewhere. Window insets come from the safe area of the `UIWindow`, which leaves out the navigation bar.
 - gpui_renderer_wgpu: On Linux, a window's first GPU context is tried on a Vulkan-only `wgpu` instance before the `VULKAN | GL` one, and kept when it picks a hardware GPU the full selection would also pick: the GL backend's EGL and Mesa software stack are no longer loaded on machines with a hardware Vulkan GPU. Without one, or with `GPUI_DEVICE_ID` set, selection is as before. ([#452](https://github.com/zed-industries/gpui/pull/452))
 - gpui_platform_windows: Glyphs are shaped as emoji when the font's `COLR` table has version 0 layers for them, the only color glyphs DirectWrite is asked to draw. Glyphs with only `CBDT`, `sbix`, `SVG` or PNG images are drawn as text in the text color instead of as a black mask. Layout no longer calls `TranslateColorGlyphRun` for every glyph of a color font. ([#430](https://github.com/zed-industries/gpui/pull/430))
