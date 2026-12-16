@@ -34,7 +34,8 @@ pub(crate) struct AccessibleElement {
 
 /// The elements of the tree in reading order. An element with an action, a text input or text
 /// of its own is one element, which reads the text of its descendants when it has no label.
-/// Other nodes only group their descendants.
+/// The controls inside an element, such as the close button of a tab, are elements of their
+/// own that follow it. Other nodes only group their descendants.
 ///
 /// GPUI gives AccessKit bounds in pixels, which `scale_factor` converts to the points of UIKit.
 pub(crate) fn accessible_elements(tree: &TreeState, scale_factor: f64) -> Vec<AccessibleElement> {
@@ -46,10 +47,52 @@ pub(crate) fn accessible_elements(tree: &TreeState, scale_factor: f64) -> Vec<Ac
 fn collect_elements(node: &NodeRef, scale_factor: f64, elements: &mut Vec<AccessibleElement>) {
     for child in node.filtered_children(common_filter) {
         match accessible_element(&child, scale_factor) {
-            Some(element) => elements.push(element),
+            Some(element) => {
+                elements.push(element);
+                collect_controls(&child, scale_factor, elements);
+            }
             None => collect_elements(&child, scale_factor, elements),
         }
     }
+}
+
+/// The controls among the descendants of an element, which stay elements of their own.
+fn collect_controls(node: &NodeRef, scale_factor: f64, elements: &mut Vec<AccessibleElement>) {
+    for child in node.filtered_children(common_filter) {
+        if is_control(&child)
+            && let Some(element) = accessible_element(&child, scale_factor)
+        {
+            elements.push(element);
+        }
+        collect_controls(&child, scale_factor, elements);
+    }
+}
+
+/// Whether a node is something to act on, such as a button, a slider or a text input. A
+/// disabled button counts, so that VoiceOver reads it as dimmed.
+fn is_control(node: &NodeRef) -> bool {
+    node.is_clickable(&common_filter)
+        || node.supports_increment(&common_filter)
+        || node.supports_decrement(&common_filter)
+        || node.is_text_input()
+        || (node.is_disabled() && is_button_role(node.role()))
+}
+
+/// The roles of the nodes that read as buttons, which are disabled when they have no action.
+fn is_button_role(role: Role) -> bool {
+    matches!(
+        role,
+        Role::Button
+            | Role::DefaultButton
+            | Role::MenuItem
+            | Role::MenuItemCheckBox
+            | Role::MenuItemRadio
+            | Role::Tab
+            | Role::CheckBox
+            | Role::RadioButton
+            | Role::Switch
+            | Role::ComboBox
+    )
 }
 
 fn accessible_element(node: &NodeRef, scale_factor: f64) -> Option<AccessibleElement> {
@@ -57,7 +100,7 @@ fn accessible_element(node: &NodeRef, scale_factor: f64) -> Option<AccessibleEle
     let adjustable =
         node.supports_increment(&common_filter) || node.supports_decrement(&common_filter);
     let text_input = node.is_text_input();
-    let interactive = clickable || adjustable || text_input;
+    let interactive = is_control(node);
     let static_text = !interactive && is_text_role(node.role());
     if !interactive && !static_text && node.role() != Role::Image {
         return None;
@@ -80,24 +123,12 @@ fn accessible_element(node: &NodeRef, scale_factor: f64) -> Option<AccessibleEle
     );
 
     let traits = ElementTraits {
-        button: clickable
-            && matches!(
-                node.role(),
-                Role::Button
-                    | Role::DefaultButton
-                    | Role::MenuItem
-                    | Role::MenuItemCheckBox
-                    | Role::MenuItemRadio
-                    | Role::Tab
-                    | Role::ListItem
-                    | Role::TreeItem
-                    | Role::CheckBox
-                    | Role::RadioButton
-                    | Role::Switch
-                    | Role::ComboBox
-                    | Role::Cell
-                    | Role::GenericContainer
-            ),
+        button: (is_button_role(node.role()) && (clickable || node.is_disabled()))
+            || (clickable
+                && matches!(
+                    node.role(),
+                    Role::ListItem | Role::TreeItem | Role::Cell | Role::GenericContainer
+                )),
         link: node.role() == Role::Link,
         header: node.role() == Role::Heading,
         selected: node.is_selected() == Some(true) || node.toggled() == Some(Toggled::True),
@@ -132,6 +163,7 @@ fn is_text_role(role: Role) -> bool {
 }
 
 /// The text of the descendants of a node, which reads as the label of an element without one.
+/// The controls inside it are elements of their own, so their text does not count.
 fn descendant_text(node: &NodeRef) -> String {
     let mut words = Vec::new();
     collect_text(node, &mut words);
@@ -140,6 +172,9 @@ fn descendant_text(node: &NodeRef) -> String {
 
 fn collect_text(node: &NodeRef, words: &mut Vec<String>) {
     for child in node.filtered_children(common_filter) {
+        if is_control(&child) {
+            continue;
+        }
         let text = child.label().or_else(|| child.value()).unwrap_or_default();
         if text.is_empty() {
             collect_text(&child, words);
@@ -163,19 +198,35 @@ mod tests {
 
     fn tree() -> Tree {
         let mut root = Node::new(Role::Window);
-        root.set_children(vec![NodeId(1), NodeId(2), NodeId(4), NodeId(5), NodeId(6)]);
+        root.set_children(vec![
+            NodeId(1),
+            NodeId(9),
+            NodeId(2),
+            NodeId(4),
+            NodeId(5),
+            NodeId(6),
+        ]);
 
         let mut save = node(Role::Button, (0., 0., 44., 44.));
         save.set_label("Save");
         save.add_action(Action::Click);
 
-        // A tab without a label of its own reads the text inside it.
+        // A disabled button has no action, and reads as dimmed.
+        let mut forward = node(Role::Button, (0., 0., 44., 44.));
+        forward.set_label("Go Forward");
+        forward.set_disabled();
+
+        // A tab without a label of its own reads the text inside it, and its close button is
+        // an element of its own.
         let mut tab = node(Role::Tab, (50., 0., 150., 44.));
         tab.add_action(Action::Click);
         tab.set_selected(true);
-        tab.set_children(vec![NodeId(3)]);
+        tab.set_children(vec![NodeId(3), NodeId(8)]);
         let mut tab_text = node(Role::Label, (60., 10., 140., 30.));
         tab_text.set_value("main.rs");
+        let mut close = node(Role::Button, (126., 12., 146., 32.));
+        close.set_label("Close Tab");
+        close.add_action(Action::Click);
 
         let mut group = node(Role::Group, (0., 50., 200., 100.));
         group.set_children(vec![NodeId(7)]);
@@ -201,6 +252,8 @@ mod tests {
                     (NodeId(5), hidden),
                     (NodeId(6), editor),
                     (NodeId(7), status),
+                    (NodeId(8), close),
+                    (NodeId(9), forward),
                 ],
                 tree: Some(TreeInfo::new(NodeId(0))),
                 tree_id: TreeId::ROOT,
@@ -222,22 +275,26 @@ mod tests {
             summary,
             [
                 (NodeId(1), "Save", Some(Action::Click)),
+                (NodeId(9), "Go Forward", None),
                 (NodeId(2), "main.rs", Some(Action::Click)),
+                (NodeId(8), "Close Tab", Some(Action::Click)),
                 (NodeId(7), "Ready", None),
                 (NodeId(6), "Editor", Some(Action::Focus)),
             ]
         );
         assert!(elements[0].traits.button);
-        assert!(elements[1].traits.button && elements[1].traits.selected);
-        assert!(elements[2].traits.static_text);
-        assert_eq!(elements[1].bounds, Rect::new(50., 0., 150., 44.));
+        assert!(elements[1].traits.button && elements[1].traits.not_enabled);
+        assert!(elements[2].traits.button && elements[2].traits.selected);
+        assert!(elements[3].traits.button);
+        assert!(elements[4].traits.static_text);
+        assert_eq!(elements[2].bounds, Rect::new(50., 0., 150., 44.));
     }
 
     #[test]
     fn bounds_are_in_points() {
         let tree = tree();
         let elements = accessible_elements(tree.state(), 2.);
-        assert_eq!(elements[1].bounds, Rect::new(25., 0., 75., 22.));
-        assert_eq!(elements[3].bounds, Rect::new(0., 75., 100., 200.));
+        assert_eq!(elements[2].bounds, Rect::new(25., 0., 75., 22.));
+        assert_eq!(elements[5].bounds, Rect::new(0., 75., 100., 200.));
     }
 }
