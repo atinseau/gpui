@@ -2273,6 +2273,14 @@ impl App {
         self.platform.platform_info()
     }
 
+    /// Returns whether the platform can show several windows of the application at once, side
+    /// by side or overlapping. When it can't, as on iOS and in a browser, a new window hides the
+    /// open windows or fails to open, so applications should show new content in the window
+    /// that is open.
+    pub fn can_show_multiple_windows(&self) -> bool {
+        self.platform.can_show_multiple_windows()
+    }
+
     /// Returns the file URL of the executable with the specified name in the application bundle
     pub fn path_for_auxiliary_executable(&self, name: &str) -> Result<PathBuf> {
         self.platform.path_for_auxiliary_executable(name)

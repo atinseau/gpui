@@ -392,6 +392,13 @@ pub trait Platform: 'static {
         None
     }
 
+    /// Whether the platform can show several windows of the application at once, side by side
+    /// or overlapping. A platform that can't, such as iOS, where the windows of an application
+    /// share its single scene, hides the open windows behind a new one, or fails to open it.
+    fn can_show_multiple_windows(&self) -> bool {
+        true
+    }
+
     fn open_window(
         &self,
         handle: AnyWindowHandle,

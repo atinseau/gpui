@@ -380,6 +380,11 @@ impl Platform for WebPlatform {
         *self.active_window.borrow()
     }
 
+    // The application draws in a single canvas, and opening a second window fails.
+    fn can_show_multiple_windows(&self) -> bool {
+        false
+    }
+
     fn open_window(
         &self,
         handle: AnyWindowHandle,

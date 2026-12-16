@@ -49,6 +49,7 @@ pub(crate) struct TestPlatform {
     idle_sleep_prevention_count: Arc<AtomicUsize>,
     idle_sleep_prevention_delay: Cell<Duration>,
     idle_sleep_prevention_fails: Cell<bool>,
+    can_show_multiple_windows: Cell<bool>,
     headless_renderer_factory:
         Option<Box<dyn Fn() -> anyhow::Result<Option<Box<dyn PlatformHeadlessRenderer>>>>>,
     weak: Weak<Self>,
@@ -222,6 +223,7 @@ impl TestPlatform {
             idle_sleep_prevention_count: Arc::new(AtomicUsize::new(0)),
             idle_sleep_prevention_delay: Cell::new(Duration::ZERO),
             idle_sleep_prevention_fails: Cell::new(false),
+            can_show_multiple_windows: Cell::new(true),
             weak: weak.clone(),
             opened_url: Default::default(),
             opened_path: Default::default(),
@@ -389,6 +391,12 @@ impl TestPlatform {
     }
 
     #[cfg(any(test, feature = "test-support"))]
+    pub(crate) fn set_can_show_multiple_windows(&self, can_show_multiple_windows: bool) {
+        self.can_show_multiple_windows
+            .set(can_show_multiple_windows);
+    }
+
+    #[cfg(any(test, feature = "test-support"))]
     pub(crate) fn app_identity(&self) -> Option<(SharedString, SharedString)> {
         self.system_notifications.borrow().app_identity.clone()
     }
@@ -539,6 +547,10 @@ impl Platform for TestPlatform {
             .borrow()
             .as_ref()
             .map(|window| window.0.lock().handle)
+    }
+
+    fn can_show_multiple_windows(&self) -> bool {
+        self.can_show_multiple_windows.get()
     }
 
     fn open_window(

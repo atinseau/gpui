@@ -246,6 +246,13 @@ impl TestAppContext {
         self.test_platform.set_idle_sleep_prevention_fails(fails);
     }
 
+    /// Makes the test platform report whether it can show several windows at once, see
+    /// [`App::can_show_multiple_windows`]. Test platforms can by default.
+    pub fn set_can_show_multiple_windows(&self, can_show_multiple_windows: bool) {
+        self.test_platform
+            .set_can_show_multiple_windows(can_show_multiple_windows);
+    }
+
     /// returns a new `TestAppContext` re-using the same executors to interleave tasks.
     pub fn new_app(&self) -> TestAppContext {
         Self::build(self.dispatcher.clone(), self.fn_name)
@@ -1390,6 +1397,15 @@ mod tests {
         cx.update(|cx| cx.register_url_scheme("zed-test-platform"))
             .await
             .expect("register_url_scheme should be a no-op in tests");
+    }
+
+    #[gpui::test]
+    fn test_simulated_window_capabilities(cx: &mut TestAppContext) {
+        assert!(cx.update(|cx| cx.can_show_multiple_windows()));
+        cx.set_can_show_multiple_windows(false);
+        assert!(!cx.update(|cx| cx.can_show_multiple_windows()));
+        cx.set_can_show_multiple_windows(true);
+        assert!(cx.update(|cx| cx.can_show_multiple_windows()));
     }
 
     #[gpui::test]

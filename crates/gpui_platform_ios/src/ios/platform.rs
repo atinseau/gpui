@@ -291,6 +291,11 @@ impl Platform for IosPlatform {
         Some(self.0.application.window_stack())
     }
 
+    // The windows of the app share its single scene, where the window in front hides the others.
+    fn can_show_multiple_windows(&self) -> bool {
+        false
+    }
+
     fn open_window(
         &self,
         handle: AnyWindowHandle,
