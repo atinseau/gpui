@@ -34,6 +34,8 @@ pub(super) struct IosApplicationState {
     scene: RefCell<Option<Retained<UIWindowScene>>>,
     // The link retains its delegate target, which only weakly references this state.
     display_link: RefCell<Option<Retained<CADisplayLink>>>,
+    // The windows from back to front. `makeKeyAndVisible` shows a window in front of the others,
+    // so a window moves to the end whenever it is made key and visible.
     windows: RefCell<Vec<Weak<IosWindowState>>>,
 }
 
@@ -98,6 +100,24 @@ impl IosApplicationState {
         self.windows
             .borrow_mut()
             .retain(|entry| !entry.ptr_eq(&window));
+    }
+
+    /// Moves a window that was made key and visible in front of the others.
+    pub(super) fn bring_to_front(&self, window: &Rc<IosWindowState>) {
+        let window = Rc::downgrade(window);
+        let mut windows = self.windows.borrow_mut();
+        if let Some(index) = windows.iter().position(|entry| entry.ptr_eq(&window)) {
+            let window = windows.remove(index);
+            windows.push(window);
+        }
+    }
+
+    /// The windows from front to back.
+    pub(super) fn window_stack(&self) -> Vec<AnyWindowHandle> {
+        let mut stack = Vec::new();
+        self.with_windows(|window| stack.push(window.handle()));
+        stack.reverse();
+        stack
     }
 
     pub(super) fn with_windows(&self, mut callback: impl FnMut(&IosWindowState)) {

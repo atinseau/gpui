@@ -27,6 +27,11 @@ name = "text_input"
 path = "tests/text_input.rs"
 harness = false
 
+[[test]]
+name = "window"
+path = "tests/window.rs"
+harness = false
+
 # The accessibility model is plain Rust, which tests run on any platform.
 [dev-dependencies]
 accesskit.workspace = true

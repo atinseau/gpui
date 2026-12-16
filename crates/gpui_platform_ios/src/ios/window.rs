@@ -1398,6 +1398,10 @@ impl IosWindowState {
         self.window.isKeyWindow().then_some(self.handle)
     }
 
+    pub(super) fn handle(&self) -> AnyWindowHandle {
+        self.handle
+    }
+
     pub(crate) fn notify_visibility_change(&self, visibility: WindowVisibility) {
         if self.visibility.replace(visibility) != visibility {
             self.visibility_callback
@@ -1489,7 +1493,7 @@ impl Drop for IosWindow {
         self.text_input_view.set_window(Weak::new());
         self.text_input_view.removeFromSuperview();
         // The scene keeps its windows on screen until they are hidden. The window
-        // shown last before this one takes keyboard input in its place.
+        // in front of the others takes keyboard input in its place.
         let was_key = self.window.isKeyWindow();
         self.window.setHidden(true);
         if was_key && let Some(platform) = self.platform.upgrade() {
@@ -1607,6 +1611,9 @@ impl PlatformWindow for IosWindow {
 
     fn activate(&self) {
         self.window.makeKeyAndVisible();
+        if let Some(platform) = self.platform.upgrade() {
+            platform.application.bring_to_front(&self.state);
+        }
     }
 
     fn is_active(&self) -> bool {

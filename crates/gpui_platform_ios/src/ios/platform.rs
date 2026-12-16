@@ -287,6 +287,10 @@ impl Platform for IosPlatform {
         self.0.application.key_window()
     }
 
+    fn window_stack(&self) -> Option<Vec<AnyWindowHandle>> {
+        Some(self.0.application.window_stack())
+    }
+
     fn open_window(
         &self,
         handle: AnyWindowHandle,
