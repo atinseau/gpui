@@ -1,5 +1,6 @@
 use super::events::KeyPhase;
 use super::window::{IosWindowState, WindowReference};
+use crate::text_input_responder::TextInputResponder;
 use gpui::{
     Autocapitalize, PlatformInputHandler, TextInputAction, TextInputConfiguration,
     TextInputStateChange, px,
@@ -117,7 +118,7 @@ pub(super) struct TextInputIvars {
     configuration: RefCell<TextInputConfiguration>,
     delegate: RefCell<Weak<ProtocolObject<dyn UITextInputDelegate>>>,
     marked_style: RefCell<Option<Retained<NSDictionary<NSAttributedStringKey, AnyObject>>>>,
-    keyboard_desired: Cell<bool>,
+    responder: Cell<TextInputResponder>,
     keyboard_eligible: Cell<bool>,
     reconciling_responder: Cell<bool>,
     update_pending: Cell<bool>,
@@ -139,7 +140,7 @@ define_class!(
     impl TextInputView {
         #[unsafe(method(canBecomeFirstResponder))]
         fn can_become_first_responder(&self) -> bool {
-            self.ivars().keyboard_desired.get()
+            self.ivars().responder.get().wants_first_responder()
                 && self.ivars().keyboard_eligible.get()
         }
 
@@ -157,7 +158,7 @@ define_class!(
             if resigned && was_first_responder && !self.ivars().reconciling_responder.get() {
                 // UIKit can end native editing or transfer it to another view
                 // without changing GPUI focus. A repaint must not reclaim it.
-                self.ivars().keyboard_desired.set(false);
+                self.update_responder(TextInputResponder::resigned);
                 self.ivars().keyboard_eligible.set(false);
             }
             resigned
@@ -166,7 +167,7 @@ define_class!(
         #[unsafe(method(reconcileTextInput))]
         fn reconcile_text_input(&self) {
             self.ivars().update_pending.set(false);
-            let eligible = self.ivars().keyboard_desired.get()
+            let eligible = self.ivars().responder.get().wants_first_responder()
                 && self.with_handler(|handler| {
                     if !handler.query_accepts_focused_text_input() { return false; }
                     let Some(document) = document_range(handler) else { return false; };
@@ -520,7 +521,7 @@ impl TextInputView {
             configuration: RefCell::new(TextInputConfiguration::default()),
             delegate: RefCell::new(Weak::default()),
             marked_style: RefCell::new(None),
-            keyboard_desired: Cell::new(false),
+            responder: Cell::new(TextInputResponder::default()),
             keyboard_eligible: Cell::new(false),
             reconciling_responder: Cell::new(false),
             update_pending: Cell::new(false),
@@ -635,9 +636,34 @@ impl TextInputView {
         .flatten()
     }
 
-    pub(super) fn set_keyboard_visible(&self, visible: bool) {
-        self.ivars().keyboard_desired.set(visible);
+    fn update_responder(&self, update: impl FnOnce(&mut TextInputResponder)) {
+        let mut responder = self.ivars().responder.get();
+        update(&mut responder);
+        self.ivars().responder.set(responder);
+    }
+
+    /// Shows the software keyboard for the focused text input, or for the next one to take the
+    /// focus, as the app asks from a gesture that starts editing.
+    pub(super) fn show_keyboard(&self) {
+        self.update_responder(TextInputResponder::request_keyboard);
         self.refresh_keyboard();
+    }
+
+    /// Hides the software keyboard. The focused text input keeps the keys of an attached hardware
+    /// keyboard.
+    pub(super) fn hide_keyboard(&self) {
+        self.update_responder(TextInputResponder::dismiss_keyboard);
+        self.refresh_keyboard();
+    }
+
+    /// Records whether a hardware keyboard is attached. While one is, the view becomes the first
+    /// responder whenever a text input has the focus, so that the keys typed reach it.
+    pub(super) fn set_hardware_keyboard(&self, attached: bool) {
+        let mut responder = self.ivars().responder.get();
+        if responder.set_hardware_keyboard(attached) {
+            self.ivars().responder.set(responder);
+            self.refresh_keyboard();
+        }
     }
 
     pub(super) fn set_input_field(&self, field: Option<gpui::FocusId>) {
@@ -648,7 +674,8 @@ impl TextInputView {
             if field.is_some() {
                 self.ivars().content_changed.set(true);
                 self.ivars().selection_changed.set(true);
-                self.set_keyboard_visible(true);
+                self.update_responder(TextInputResponder::focus_gained);
+                self.refresh_keyboard();
             }
         }
     }
@@ -679,12 +706,14 @@ impl TextInputView {
             TextInputStateChange::FocusGained => {
                 self.ivars().content_changed.set(true);
                 self.ivars().selection_changed.set(true);
-                self.set_keyboard_visible(true);
+                self.update_responder(TextInputResponder::focus_gained);
+                self.refresh_keyboard();
             }
             TextInputStateChange::FocusLost => {
                 self.invalidate_session();
                 self.ivars().input_field.set(None);
-                self.set_keyboard_visible(false);
+                self.update_responder(TextInputResponder::focus_lost);
+                self.refresh_keyboard();
             }
             TextInputStateChange::SelectionChanged | TextInputStateChange::ContentChanged => {
                 if self.ivars().native_edit.get() {
@@ -853,7 +882,7 @@ pub(super) mod tests {
 
         view.set_window(std::rc::Weak::new());
         assert!(!view.canBecomeFirstResponder());
-        view.set_keyboard_visible(true);
+        view.show_keyboard();
         view.reconcile_text_input(sel!(reconcileTextInput));
         assert!(!view.canBecomeFirstResponder());
         assert!(!view.hasText());
@@ -901,22 +930,22 @@ pub(super) mod tests {
                 ["text-will", "selection-will", "selection-did", "text-did"]
             );
 
-            view.set_keyboard_visible(false);
+            view.hide_keyboard();
             view.reconcile_text_input(sel!(reconcileTextInput));
             assert_eq!(view.ivars().input_field.get(), Some(first_field));
             delegate.ivars().borrow_mut().clear();
             view.set_input_field(Some(first_field));
             view.refresh_keyboard();
             view.reconcile_text_input(sel!(reconcileTextInput));
-            assert!(!view.ivars().keyboard_desired.get());
+            assert!(!view.ivars().responder.get().keyboard_requested());
             assert!(delegate.ivars().borrow().is_empty());
 
-            view.set_keyboard_visible(true);
+            view.show_keyboard();
             assert_eq!(view.ivars().input_field.get(), Some(first_field));
-            assert!(view.ivars().keyboard_desired.get());
+            assert!(view.ivars().responder.get().keyboard_requested());
 
             view.set_input_field(Some(second_field));
-            assert!(view.ivars().keyboard_desired.get());
+            assert!(view.ivars().responder.get().keyboard_requested());
             view.reconcile_text_input(sel!(reconcileTextInput));
             assert_eq!(
                 *delegate.ivars().borrow(),
@@ -924,7 +953,7 @@ pub(super) mod tests {
             );
             view.state_changed(TextInputStateChange::FocusLost);
             assert_eq!(view.ivars().input_field.get(), None);
-            assert!(!view.ivars().keyboard_desired.get());
+            assert!(!view.ivars().responder.get().keyboard_requested());
         });
 
         drop(delegate);
@@ -944,7 +973,7 @@ pub(super) mod tests {
         );
         assert_eq!(view.spellCheckingType(), UITextSpellCheckingType::Yes);
         assert_eq!(view.returnKeyType(), UIReturnKeyType::Search);
-        view.set_keyboard_visible(false);
+        view.hide_keyboard();
         view.reconcile_text_input(sel!(reconcileTextInput));
         assert!(!view.canBecomeFirstResponder());
 
@@ -957,7 +986,7 @@ pub(super) mod tests {
         controller.setView(Some(&view));
         window.setRootViewController(Some(&controller));
         window.makeKeyAndVisible();
-        view.set_keyboard_visible(true);
+        view.show_keyboard();
         // This fixture has no GPUI handler; permit native responder activation
         // directly to isolate UIKit-driven resignation from document queries.
         view.ivars().keyboard_eligible.set(true);
@@ -966,16 +995,16 @@ pub(super) mod tests {
         assert!(view.resignFirstResponder());
         assert!(!view.isFirstResponder());
         assert!(
-            !view.ivars().keyboard_desired.get(),
+            !view.ivars().responder.get().keyboard_requested(),
             "native resignation must cancel the outstanding keyboard request"
         );
 
         view.refresh_keyboard();
         view.reconcile_text_input(sel!(reconcileTextInput));
-        assert!(!view.ivars().keyboard_desired.get());
+        assert!(!view.ivars().responder.get().keyboard_requested());
         assert!(!view.isFirstResponder());
 
-        view.set_keyboard_visible(true);
+        view.show_keyboard();
         view.ivars().keyboard_eligible.set(true);
         assert!(view.becomeFirstResponder());
         let other = CompetingResponder::alloc(main_thread).set_ivars(());
@@ -984,22 +1013,44 @@ pub(super) mod tests {
         view.addSubview(&other);
         assert!(other.becomeFirstResponder());
         assert!(!view.isFirstResponder());
-        assert!(!view.ivars().keyboard_desired.get());
+        assert!(!view.ivars().responder.get().keyboard_requested());
         view.refresh_keyboard();
         view.reconcile_text_input(sel!(reconcileTextInput));
         assert!(other.isFirstResponder());
 
-        view.set_keyboard_visible(true);
+        view.show_keyboard();
         view.ivars().keyboard_eligible.set(true);
         assert!(view.becomeFirstResponder());
         // A temporary lack of an eligible handler during reconciliation must
         // not discard a still-pending application request to show the keyboard.
         view.reconcile_text_input(sel!(reconcileTextInput));
         assert!(!view.isFirstResponder());
-        assert!(view.ivars().keyboard_desired.get());
+        assert!(view.ivars().responder.get().keyboard_requested());
         // Resigning an already inactive view must not cancel a queued request.
         view.resignFirstResponder();
-        assert!(view.ivars().keyboard_desired.get());
+        assert!(view.ivars().responder.get().keyboard_requested());
+
+        // A text input that takes the focus does not ask for the software keyboard.
+        view.state_changed(TextInputStateChange::FocusLost);
+        view.state_changed(TextInputStateChange::FocusGained);
+        view.ivars().keyboard_eligible.set(true);
+        assert!(!view.ivars().responder.get().keyboard_requested());
+        assert!(!view.canBecomeFirstResponder());
+
+        // With a hardware keyboard attached, the view becomes the first responder on focus, so
+        // that the keys typed reach the text input.
+        view.set_hardware_keyboard(true);
+        assert!(view.canBecomeFirstResponder());
+        assert!(view.becomeFirstResponder());
+        // UIKit giving the first responder to another view holds until the focus moves.
+        assert!(other.becomeFirstResponder());
+        view.ivars().keyboard_eligible.set(true);
+        assert!(!view.canBecomeFirstResponder());
+        view.state_changed(TextInputStateChange::FocusGained);
+        view.ivars().keyboard_eligible.set(true);
+        assert!(view.canBecomeFirstResponder());
+        view.set_hardware_keyboard(false);
+        assert!(!view.canBecomeFirstResponder());
         window.setHidden(true);
     }
 

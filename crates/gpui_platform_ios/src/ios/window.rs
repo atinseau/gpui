@@ -80,6 +80,28 @@ struct KeyboardDismissTouch {
     start_position: Point<Pixels>,
 }
 
+// The items of GameController that tell whether a hardware keyboard is attached. iOS coalesces
+// all the attached keyboards into one, so it reports a connection when the first one attaches
+// and a disconnection when the last one detaches.
+#[link(name = "GameController", kind = "framework")]
+unsafe extern "C" {
+    static GCKeyboardDidConnectNotification: &'static NSString;
+    static GCKeyboardDidDisconnectNotification: &'static NSString;
+}
+
+objc2::extern_class!(
+    #[unsafe(super(objc2_foundation::NSObject))]
+    struct GCKeyboard;
+);
+
+impl GCKeyboard {
+    objc2::extern_methods!(
+        /// The keyboard that stands for all the attached hardware keyboards, if any.
+        #[unsafe(method(coalescedKeyboard))]
+        fn coalesced_keyboard() -> Option<Retained<GCKeyboard>>;
+    );
+}
+
 /// Global storage for the current status bar style.
 /// 0 = default (dark content), 1 = light content.
 /// Accessed from the main thread only.
@@ -947,9 +969,47 @@ impl IosWindowState {
                 None,
                 &hide_block,
             );
-            self.keyboard_observers
-                .borrow_mut()
-                .extend([frame_observer, hide_observer]);
+
+            // While a hardware keyboard is attached, the text input view takes the keys typed
+            // into the focused text input. GameController may post its notifications on another
+            // thread, so they run on the main queue.
+            let main_queue = NSOperationQueue::mainQueue();
+            let window = Rc::downgrade(self);
+            let connect_block =
+                block2::RcBlock::new(move |_notification: NonNull<NSNotification>| {
+                    if let Some(window) = window.upgrade() {
+                        window.text_input_view.set_hardware_keyboard(true);
+                    }
+                });
+            let window = Rc::downgrade(self);
+            let disconnect_block =
+                block2::RcBlock::new(move |_notification: NonNull<NSNotification>| {
+                    if let Some(window) = window.upgrade() {
+                        window.text_input_view.set_hardware_keyboard(false);
+                    }
+                });
+            let connect_observer = notification_center.addObserverForName_object_queue_usingBlock(
+                Some(GCKeyboardDidConnectNotification),
+                None,
+                Some(&main_queue),
+                &connect_block,
+            );
+            let disconnect_observer = notification_center
+                .addObserverForName_object_queue_usingBlock(
+                    Some(GCKeyboardDidDisconnectNotification),
+                    None,
+                    Some(&main_queue),
+                    &disconnect_block,
+                );
+            self.text_input_view
+                .set_hardware_keyboard(GCKeyboard::coalesced_keyboard().is_some());
+
+            self.keyboard_observers.borrow_mut().extend([
+                frame_observer,
+                hide_observer,
+                connect_observer,
+                disconnect_observer,
+            ]);
         }
     }
 
@@ -1172,11 +1232,11 @@ impl IosWindowState {
     }
 
     fn show_keyboard(&self) {
-        self.text_input_view.set_keyboard_visible(true);
+        self.text_input_view.show_keyboard();
     }
 
     fn hide_keyboard(&self) {
-        self.text_input_view.set_keyboard_visible(false);
+        self.text_input_view.hide_keyboard();
     }
 
     pub(super) fn with_input_handler<R>(

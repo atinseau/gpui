@@ -3,6 +3,14 @@
 mod text_input;
 
 #[cfg(target_os = "ios")]
+#[path = "../src/text_input_responder.rs"]
+#[allow(
+    unused_imports,
+    reason = "without libtest, the unit tests of the module leave only their imports"
+)]
+mod text_input_responder;
+
+#[cfg(target_os = "ios")]
 mod events {
     #[derive(Clone, Copy, Debug, PartialEq, Eq)]
     pub(crate) enum KeyPhase {
