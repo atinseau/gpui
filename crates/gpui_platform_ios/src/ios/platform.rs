@@ -8,7 +8,11 @@
 //! - Touch-based input instead of mouse
 //! - System keyboard handling differs significantly
 
-use super::{CallbackSlot, application::IosApplicationState, window::on_next_main_run_loop_turn};
+use super::{
+    CallbackSlot,
+    application::IosApplicationState,
+    window::{IosWindowState, on_next_main_run_loop_turn},
+};
 use super::{IosDisplay, IosWindow};
 use anyhow::anyhow;
 use block2::RcBlock;
@@ -31,14 +35,14 @@ use objc2_foundation::{
     NSBundle, NSDictionary, NSNotification, NSNotificationCenter, NSObjectProtocol, NSString, NSURL,
 };
 use objc2_ui_kit::{
-    UIApplication, UIMenu, UIPasteboard, UIScreenModeDidChangeNotification, UITraitEnvironment,
-    UIUserInterfaceStyle, UIViewController,
+    UIApplication, UIDeferredMenuElement, UIPasteboard, UIScreenModeDidChangeNotification,
+    UITraitEnvironment, UIUserInterfaceStyle, UIViewController,
 };
 #[allow(deprecated)]
 // Match UIScreen enumeration, including displays without a connected scene.
 use objc2_ui_kit::{UIScreenDidConnectNotification, UIScreenDidDisconnectNotification};
 use std::{
-    cell::RefCell,
+    cell::{Cell, RefCell},
     path::{Path, PathBuf},
     rc::Rc,
     sync::Arc,
@@ -58,11 +62,14 @@ pub(crate) struct IosPlatformState {
     displays_changed_callback: CallbackSlot<Box<dyn FnMut()>>,
     /// The application menus, which windows show in their navigation bar.
     pub(super) menus: RefCell<Option<Vec<OwnedMenu>>>,
-    /// The native menu that shows `menus`, see [`super::app_menu`].
-    pub(super) app_menu: RefCell<Option<Retained<UIMenu>>>,
+    /// The element of the overflow menus that shows `menus`, see [`super::app_menu`].
+    pub(super) app_menu: RefCell<Option<Retained<UIDeferredMenuElement>>>,
     menu_command: CallbackSlot<Box<dyn FnMut(&dyn Action)>>,
     pub(super) will_open_menu: CallbackSlot<Box<dyn FnMut()>>,
     pub(super) validate_menu_command: CallbackSlot<Box<dyn FnMut(&dyn Action) -> bool>>,
+    /// The appearance that the app forces on its windows, see
+    /// [`Platform::set_window_appearance`]. `None` follows the system.
+    pub(super) appearance_override: Cell<Option<WindowAppearance>>,
 }
 
 impl IosPlatformState {
@@ -108,6 +115,7 @@ impl IosPlatform {
             menu_command: CallbackSlot::default(),
             will_open_menu: CallbackSlot::default(),
             validate_menu_command: CallbackSlot::default(),
+            appearance_override: Cell::new(None),
         });
         let (sender, mut receiver) = mpsc::unbounded();
         let block = RcBlock::new(move |_: std::ptr::NonNull<NSNotification>| {
@@ -305,6 +313,15 @@ impl Platform for IosPlatform {
                 _ => WindowAppearance::Light,
             }
         }
+    }
+
+    /// Forces the light or dark style of UIKit on every window, so that the native controls,
+    /// such as the items of the navigation bar, match the app's theme.
+    fn set_window_appearance(&self, appearance: Option<WindowAppearance>) {
+        self.0.appearance_override.set(appearance);
+        self.0
+            .application
+            .with_windows(IosWindowState::apply_appearance_override);
     }
 
     fn open_url(&self, url: &str) {

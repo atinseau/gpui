@@ -2064,7 +2064,9 @@ impl App {
     /// when the app uses a dark theme while the system is in light mode (or vice versa)
     /// so the window edges render to match the theme. While an appearance is forced,
     /// windows stop tracking system light/dark changes; pass `None` to resume following
-    /// the system. On other platforms this is a no-op.
+    /// the system. On iOS this sets the user interface style of every window, so that
+    /// native controls such as the items of the navigation bar match the theme. On other
+    /// platforms this is a no-op.
     pub fn set_window_appearance(&self, appearance: Option<WindowAppearance>) {
         self.platform.set_window_appearance(appearance);
     }

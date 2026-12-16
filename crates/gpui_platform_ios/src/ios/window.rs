@@ -36,11 +36,10 @@ use objc2::{
 };
 use objc2_core_foundation::{CGPoint, CGRect, CGSize};
 use objc2_foundation::{
-    NSArray, NSNotification, NSNotificationCenter, NSObject, NSObjectProtocol, NSOperationQueue,
-    NSSet, NSString, NSValue,
+    NSArray, NSNotification, NSNotificationCenter, NSObjectProtocol, NSOperationQueue, NSSet,
+    NSString, NSValue,
 };
 use objc2_quartz_core::CAMetalLayer;
-use objc2_ui_kit::NSObjectUIAccessibility as _;
 use objc2_ui_kit::UICoordinateSpace as _;
 use objc2_ui_kit::UIPopoverPresentationControllerSourceItem as _;
 use objc2_ui_kit::{
@@ -233,6 +232,8 @@ pub struct NavigationBarItem {
     /// What the item does, for VoiceOver and for the long press on the item.
     pub title: String,
     pub enabled: bool,
+    /// Whether the item shows as selected, such as the item of a panel that is open.
+    pub selected: bool,
     /// Called when the user presses the item. UIKit calls it outside GPUI's event dispatch,
     /// so it must not update the app synchronously. Send the press to a task instead.
     pub on_press: Box<dyn Fn()>,
@@ -259,19 +260,45 @@ pub fn set_leading_navigation_bar_item(
     })
 }
 
-/// Sets the items at the trailing end of the navigation bar of `window`, in reading order,
-/// which is from top to bottom in a vertical bar. They come before the item that shows the
-/// application menus. Like [`set_leading_navigation_bar_item`], this applies on the next
-/// turn of the main run loop.
+/// Sets the items at the trailing end of the navigation bar of `window`, in groups that each
+/// share a background, in reading order, which is from top to bottom in a vertical bar. The
+/// item that shows the application menus ends the first group. Like
+/// [`set_leading_navigation_bar_item`], this applies on the next turn of the main run loop.
+///
+/// Items that keep their symbol and title at the same place are updated in place, so that
+/// UIKit does not animate them as new items when only their state changes.
 pub fn set_trailing_navigation_bar_items(
     window: &impl HasWindowHandle,
-    items: Vec<NavigationBarItem>,
+    groups: Vec<Vec<NavigationBarItem>>,
 ) -> anyhow::Result<()> {
     update_window_on_next_turn(window, move |window, main_thread| {
-        *window.trailing_bar_items.borrow_mut() = items
-            .into_iter()
-            .map(|item| bar_button_item(item, main_thread))
-            .collect();
+        let groups = {
+            let previous = window.trailing_bar_items.borrow();
+            groups
+                .into_iter()
+                .enumerate()
+                .map(|(group_index, group)| {
+                    group
+                        .into_iter()
+                        .enumerate()
+                        .map(|(index, item)| {
+                            let reusable = previous
+                                .get(group_index)
+                                .and_then(|group| group.get(index))
+                                .filter(|previous| previous.shows_the_same_as(&item));
+                            match reusable {
+                                Some(previous) => {
+                                    update_bar_button_item(&previous.native, item, main_thread);
+                                    previous.clone()
+                                }
+                                None => BarItem::new(item, main_thread),
+                            }
+                        })
+                        .collect()
+                })
+                .collect()
+        };
+        *window.trailing_bar_items.borrow_mut() = groups;
         window.update_trailing_bar_items(main_thread);
     })
 }
@@ -319,10 +346,43 @@ pub(super) fn on_next_main_run_loop_turn(work: impl FnOnce() + 'static) {
     unsafe { NSOperationQueue::mainQueue().addOperationWithBlock(&block) };
 }
 
+/// A trailing item of a navigation bar, with what it shows, to tell when it can be reused.
+#[derive(Clone)]
+struct BarItem {
+    system_image: String,
+    title: String,
+    native: Retained<UIBarButtonItem>,
+}
+
+impl BarItem {
+    fn new(item: NavigationBarItem, main_thread: MainThreadMarker) -> Self {
+        Self {
+            system_image: item.system_image.clone(),
+            title: item.title.clone(),
+            native: bar_button_item(item, main_thread),
+        }
+    }
+
+    fn shows_the_same_as(&self, item: &NavigationBarItem) -> bool {
+        self.system_image == item.system_image && self.title == item.title
+    }
+}
+
 fn bar_button_item(
     item: NavigationBarItem,
     main_thread: MainThreadMarker,
 ) -> Retained<UIBarButtonItem> {
+    let bar_button_item = UIBarButtonItem::init(UIBarButtonItem::alloc(main_thread));
+    update_bar_button_item(&bar_button_item, item, main_thread);
+    bar_button_item
+}
+
+/// Gives `bar_button_item` the action, the state and the symbol of `item`.
+fn update_bar_button_item(
+    bar_button_item: &UIBarButtonItem,
+    item: NavigationBarItem,
+    main_thread: MainThreadMarker,
+) {
     let on_press = item.on_press;
     let handler = block2::RcBlock::new(move |_: NonNull<UIAction>| on_press());
     let image = UIImage::systemImageNamed(&NSString::from_str(&item.system_image));
@@ -336,10 +396,9 @@ fn bar_button_item(
             main_thread,
         )
     };
-    let bar_button_item =
-        UIBarButtonItem::initWithPrimaryAction(UIBarButtonItem::alloc(main_thread), Some(&action));
+    bar_button_item.setPrimaryAction(Some(&action));
     bar_button_item.setEnabled(item.enabled);
-    bar_button_item
+    bar_button_item.setSelected(item.selected);
 }
 
 /// Set the iOS status bar content style (light or dark text/icons).
@@ -498,7 +557,7 @@ pub(crate) struct IosWindowState {
     navigation_controller: Retained<NavigationController>,
     /// The items that the app shows at the trailing end of the navigation bar, see
     /// [`set_trailing_navigation_bar_items`].
-    trailing_bar_items: RefCell<Vec<Retained<UIBarButtonItem>>>,
+    trailing_bar_items: RefCell<Vec<Vec<BarItem>>>,
     /// The Metal-backed UIView
     view: Retained<MetalView>,
     /// The hidden text input view for keyboard input
@@ -728,6 +787,7 @@ impl IosWindow {
         if let Some(platform) = self.platform.upgrade() {
             platform.application.register_window(&self.state);
         }
+        self.state.apply_appearance_override();
 
         let window = Rc::downgrade(&self.state);
         *self.view_controller.ivars().0.borrow_mut() = window.clone();
@@ -769,31 +829,48 @@ impl IosWindowState {
         }
     }
 
-    /// Shows the app's trailing items in the navigation bar, followed by an item that shows
-    /// the application menus once the app has set them.
+    /// Applies the appearance that the app forces on its windows, if any, so that UIKit draws
+    /// the native controls of the window in the matching style.
+    pub(super) fn apply_appearance_override(&self) {
+        let appearance = self
+            .platform
+            .upgrade()
+            .and_then(|platform| platform.appearance_override.get());
+        let style = match appearance {
+            None => UIUserInterfaceStyle::Unspecified,
+            Some(WindowAppearance::Light | WindowAppearance::VibrantLight) => {
+                UIUserInterfaceStyle::Light
+            }
+            Some(WindowAppearance::Dark | WindowAppearance::VibrantDark) => {
+                UIUserInterfaceStyle::Dark
+            }
+        };
+        self.window.setOverrideUserInterfaceStyle(style);
+    }
+
+    /// Shows the app's trailing items in the navigation bar, and the application menus in its
+    /// overflow menu once the app has set them. The overflow menu also holds the items that
+    /// have no room in the bar, so a single item opens both.
     pub(super) fn update_trailing_bar_items(&self, main_thread: MainThreadMarker) {
-        let mut items = Vec::new();
         let app_menu = self
             .platform
             .upgrade()
             .and_then(|platform| platform.app_menu.borrow().clone());
-        if let Some(app_menu) = app_menu {
-            let image = UIImage::systemImageNamed(&NSString::from_str("ellipsis"));
-            let more = UIBarButtonItem::initWithImage_menu(
-                UIBarButtonItem::alloc(main_thread),
-                image.as_deref(),
-                Some(&app_menu),
-            );
-            let more_object: &NSObject = &more;
-            more_object.setAccessibilityLabel(Some(&NSString::from_str("More")), main_thread);
-            items.push(more);
+        let navigation_item = self.view_controller.navigationItem();
+        navigation_item.setAdditionalOverflowItems(app_menu.as_deref());
+        let groups = self.trailing_bar_items.borrow();
+        let mut reading_order: Vec<Retained<UIBarButtonItem>> = Vec::new();
+        for (index, group) in groups.iter().enumerate() {
+            if index > 0 {
+                // A fixed space of zero width ends the shared background of the previous group.
+                reading_order.push(UIBarButtonItem::fixedSpaceItem(main_thread));
+            }
+            reading_order.extend(group.iter().map(|item| item.native.clone()));
         }
         // UIKit places the right bar button items from the trailing edge, so the last item
         // in reading order comes first.
-        items.extend(self.trailing_bar_items.borrow().iter().rev().cloned());
-        self.view_controller
-            .navigationItem()
-            .setRightBarButtonItems(Some(&NSArray::from_retained_slice(&items)));
+        reading_order.reverse();
+        navigation_item.setRightBarButtonItems(Some(&NSArray::from_retained_slice(&reading_order)));
         self.notify_bar_items_changed();
     }
 

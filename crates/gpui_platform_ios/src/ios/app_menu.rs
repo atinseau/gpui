@@ -1,9 +1,9 @@
 //! The application menus of an iOS app.
 //!
-//! iOS has no menu bar on iPhone. The menus that an app sets show in a menu behind a "more"
-//! item of the navigation bar of each window, which the vertical bar holds on the side of an
-//! iPhone Duo. The menu is built each time it opens, so that the availability of each action
-//! is current, as it is when a macOS menu opens.
+//! iOS has no menu bar on iPhone. The menus that an app sets show in the overflow menu of the
+//! navigation bar of each window, which the vertical bar holds on the side of an iPhone Duo,
+//! after the items that have no room in the bar. The menu is built each time it opens, so that
+//! the availability of each action is current, as it is when a macOS menu opens.
 
 use super::platform::IosPlatformState;
 use gpui::{Action, OwnedMenu, OwnedMenuItem};
@@ -18,11 +18,11 @@ use std::{
     rc::{Rc, Weak},
 };
 
-/// Builds the menu that shows the application menus of `platform`.
+/// Builds the element that shows the application menus of `platform` in an overflow menu.
 pub(super) fn build(
     platform: &Rc<IosPlatformState>,
     main_thread: MainThreadMarker,
-) -> Retained<UIMenu> {
+) -> Retained<UIDeferredMenuElement> {
     let weak_platform = Rc::downgrade(platform);
     let provider = block2::RcBlock::new(
         move |completion: NonNull<block2::DynBlock<dyn Fn(NonNull<NSArray<UIMenuElement>>)>>| {
@@ -35,13 +35,7 @@ pub(super) fn build(
         },
     );
     // SAFETY: The provider is a live block, which UIKit copies.
-    let deferred =
-        unsafe { UIDeferredMenuElement::elementWithUncachedProvider(&provider, main_thread) };
-    UIMenu::menuWithTitle_children(
-        &NSString::new(),
-        &NSArray::from_retained_slice(&[Retained::into_super(deferred)]),
-        main_thread,
-    )
+    unsafe { UIDeferredMenuElement::elementWithUncachedProvider(&provider, main_thread) }
 }
 
 fn menu_elements(
