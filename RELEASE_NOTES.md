@@ -53,6 +53,7 @@ renames **Unreleased** to the version and date, and starts a new empty
 
 ### Added
 
+- gpui: `VisualTestContext::virtual_keyboard_requests` counts the requests of a test window for the software keyboard, so that tests can check that a component calls `Window::request_virtual_keyboard`.
 - gpui_platform_ios: `App::set_window_appearance` forces the light or dark style of UIKit on every window, so that native controls such as the items of the navigation bar match the app's theme. `None` follows the system again.
 - gpui_platform_ios: VoiceOver reads the controls inside an element, such as the close button of a tab, as elements of their own that follow it, and their labels no longer join the text of that element. Disabled buttons, which have no action, read as dimmed buttons. The accessibility tree JSON of `Window::debug_a11y_tree_json` reports disabled nodes.
 - gpui_platform_ios: Held keys of a hardware keyboard repeat when GPUI handles their press, such as arrows and key bindings, after 0.5 seconds and then every 0.1 seconds, the defaults of the Key Repeat settings of iOS, which apps cannot read. UIKit sends a single press for a held key and repeats only the text that it types itself. A repeated key reaches GPUI as a `KeyDownEvent` with `is_held`, and stops when it goes up, another key goes down, a modifier changes, the window resigns key or GPUI no longer handles it.

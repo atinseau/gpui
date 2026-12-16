@@ -1114,6 +1114,12 @@ impl VisualTestContext {
         self.background_executor.run_until_parked();
     }
 
+    /// How many times this window has asked the platform to show the software keyboard, see
+    /// [`Window::request_virtual_keyboard`].
+    pub fn virtual_keyboard_requests(&self) -> usize {
+        self.test_window(self.window).virtual_keyboard_requests()
+    }
+
     /// Draw an element to the window. Useful for simulating events or actions
     pub fn draw<E>(
         &mut self,
