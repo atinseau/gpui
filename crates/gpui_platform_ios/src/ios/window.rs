@@ -1150,7 +1150,9 @@ impl IosWindowState {
         self.accessibility
             .borrow_mut()
             .as_mut()
-            .map(|accessibility| accessibility.elements(&self.view, &window))
+            .map(|accessibility| {
+                accessibility.elements(&self.view, &window, self.scale_factor.get())
+            })
     }
 
     /// Asks GPUI to perform an action that VoiceOver requests on a node, which it does later.
@@ -1540,7 +1542,7 @@ impl PlatformWindow for IosWindow {
     fn a11y_tree_update(&self, tree_update: gpui::accesskit::TreeUpdate) {
         let window = self.view.ivars().0.borrow().clone();
         if let Some(accessibility) = self.accessibility.borrow_mut().as_mut() {
-            accessibility.update(tree_update, &self.view, &window);
+            accessibility.update(tree_update, &self.view, &window, self.scale_factor.get());
         }
     }
 

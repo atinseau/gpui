@@ -25,7 +25,7 @@ pub(crate) struct AccessibleElement {
     pub node: NodeId,
     pub label: String,
     pub value: Option<String>,
-    /// The bounds of the element in the coordinates of the window.
+    /// The bounds of the element in points, in the coordinates of the window.
     pub bounds: Rect,
     pub traits: ElementTraits,
     /// What activating the element with a double tap asks for, if anything.
@@ -35,22 +35,24 @@ pub(crate) struct AccessibleElement {
 /// The elements of the tree in reading order. An element with an action, a text input or text
 /// of its own is one element, which reads the text of its descendants when it has no label.
 /// Other nodes only group their descendants.
-pub(crate) fn accessible_elements(tree: &TreeState) -> Vec<AccessibleElement> {
+///
+/// GPUI gives AccessKit bounds in pixels, which `scale_factor` converts to the points of UIKit.
+pub(crate) fn accessible_elements(tree: &TreeState, scale_factor: f64) -> Vec<AccessibleElement> {
     let mut elements = Vec::new();
-    collect_elements(&tree.root(), &mut elements);
+    collect_elements(&tree.root(), scale_factor, &mut elements);
     elements
 }
 
-fn collect_elements(node: &NodeRef, elements: &mut Vec<AccessibleElement>) {
+fn collect_elements(node: &NodeRef, scale_factor: f64, elements: &mut Vec<AccessibleElement>) {
     for child in node.filtered_children(common_filter) {
-        match accessible_element(&child) {
+        match accessible_element(&child, scale_factor) {
             Some(element) => elements.push(element),
-            None => collect_elements(&child, elements),
+            None => collect_elements(&child, scale_factor, elements),
         }
     }
 }
 
-fn accessible_element(node: &NodeRef) -> Option<AccessibleElement> {
+fn accessible_element(node: &NodeRef, scale_factor: f64) -> Option<AccessibleElement> {
     let clickable = node.is_clickable(&common_filter);
     let adjustable =
         node.supports_increment(&common_filter) || node.supports_decrement(&common_filter);
@@ -69,7 +71,13 @@ fn accessible_element(node: &NodeRef) -> Option<AccessibleElement> {
     if label.is_empty() && value.is_none() && !interactive {
         return None;
     }
-    let bounds = node.bounding_box()?;
+    let pixels = node.bounding_box()?;
+    let bounds = Rect::new(
+        pixels.x0 / scale_factor,
+        pixels.y0 / scale_factor,
+        pixels.x1 / scale_factor,
+        pixels.y1 / scale_factor,
+    );
 
     let traits = ElementTraits {
         button: clickable
@@ -205,7 +213,7 @@ mod tests {
     #[test]
     fn elements_follow_the_tree_in_reading_order() {
         let tree = tree();
-        let elements = accessible_elements(tree.state());
+        let elements = accessible_elements(tree.state(), 1.);
         let summary = elements
             .iter()
             .map(|element| (element.node, element.label.as_str(), element.activation))
@@ -223,5 +231,13 @@ mod tests {
         assert!(elements[1].traits.button && elements[1].traits.selected);
         assert!(elements[2].traits.static_text);
         assert_eq!(elements[1].bounds, Rect::new(50., 0., 150., 44.));
+    }
+
+    #[test]
+    fn bounds_are_in_points() {
+        let tree = tree();
+        let elements = accessible_elements(tree.state(), 2.);
+        assert_eq!(elements[1].bounds, Rect::new(25., 0., 75., 22.));
+        assert_eq!(elements[3].bounds, Rect::new(0., 75., 100., 200.));
     }
 }

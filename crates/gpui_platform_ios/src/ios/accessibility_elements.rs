@@ -139,17 +139,19 @@ impl WindowAccessibility {
     }
 
     /// The elements of the window in reading order. The first call activates the tree of GPUI,
-    /// which then sends its updates, so the elements start empty.
+    /// which then sends its updates, so the elements start empty. `scale_factor` is the one of
+    /// the window, with which GPUI computes the bounds of the tree.
     pub(super) fn elements(
         &mut self,
         container: &UIView,
         window: &Weak<IosWindowState>,
+        scale_factor: f32,
     ) -> Retained<NSArray<AccessibilityElement>> {
         if self.tree.is_none()
             && let Some(initial_tree) = (self.callbacks.activation)()
         {
             self.tree = Some(Tree::new(initial_tree, true));
-            self.refresh(container, window);
+            self.refresh(container, window, scale_factor);
         }
         self.ordered.clone()
     }
@@ -159,12 +161,13 @@ impl WindowAccessibility {
         update: TreeUpdate,
         container: &UIView,
         window: &Weak<IosWindowState>,
+        scale_factor: f32,
     ) {
         let Some(tree) = self.tree.as_mut() else {
             return;
         };
         tree.update_and_process_changes(update, &mut IgnoredChanges);
-        self.refresh(container, window);
+        self.refresh(container, window, scale_factor);
     }
 
     pub(super) fn request_action(&self, node: NodeId, action: Action) {
@@ -178,12 +181,12 @@ impl WindowAccessibility {
 
     /// Rebuilds the elements from the tree, and tells VoiceOver when they changed: a new dialog
     /// is a new screen, and other changes are layout changes.
-    fn refresh(&mut self, container: &UIView, window: &Weak<IosWindowState>) {
+    fn refresh(&mut self, container: &UIView, window: &Weak<IosWindowState>, scale_factor: f32) {
         let Some(tree) = self.tree.as_ref() else {
             return;
         };
         let state = tree.state();
-        let reported = accessible_elements(state);
+        let reported = accessible_elements(state, f64::from(scale_factor));
         let dialog = state.active_dialog().map(|dialog| dialog.locate().0);
         if reported == self.reported && dialog == self.dialog {
             return;
