@@ -12,6 +12,8 @@ pub mod ios;
 mod key_repeat;
 #[cfg(any(target_os = "ios", test))]
 mod text_input_responder;
+#[cfg(any(target_os = "ios", test))]
+mod window_geometry;
 
 #[cfg(target_os = "ios")]
 pub use ios::{IosPlatform, current_platform};

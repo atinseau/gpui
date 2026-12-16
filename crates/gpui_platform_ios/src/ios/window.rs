@@ -15,6 +15,7 @@ use super::native_views::NativeViews;
 use super::text_input::TextInputView;
 use super::{CallbackSlot, IosDisplay, platform::IosPlatformState};
 use crate::key_repeat::KeyRepeat;
+use crate::window_geometry::WindowGeometry;
 
 use gpui::{
     AnyWindowHandle, BackGestureEvent, BackGesturePhase, Bounds, Capslock, Corners, DevicePixels,
@@ -584,10 +585,9 @@ pub(crate) struct IosWindowState {
     view: Retained<MetalView>,
     /// The hidden text input view for keyboard input
     text_input_view: Retained<TextInputView>,
-    /// Current bounds in pixels
-    bounds: Cell<Bounds<Pixels>>,
-    /// Scale factor
-    scale_factor: Cell<f32>,
+    /// The size of the view and the scale of its screen, at which GPUI lays the window out and
+    /// the Metal layer draws it.
+    geometry: Cell<WindowGeometry>,
     /// Input handler for text input
     input_handler: CallbackSlot<PlatformInputHandler>,
     request_frame_callback: CallbackSlot<Box<dyn FnMut(RequestFrameOptions)>>,
@@ -640,11 +640,6 @@ impl IosWindow {
         _params: WindowParams,
         platform: &Rc<IosPlatformState>,
     ) -> anyhow::Result<Self> {
-        // Create the window on the main screen
-        let screen = IosDisplay::main();
-        let screen_bounds = screen.bounds();
-        let scale_factor = screen.scale();
-
         let main_thread = main_thread_marker().expect("UIKit requires the main thread");
         // Create UIWindow
         let window_scene = platform.application.window_scene();
@@ -661,6 +656,15 @@ impl IosWindow {
             let window = UIWindow::initWithFrame(UIWindow::alloc(main_thread), bounds);
             (window, bounds, screen.scale())
         };
+        // The window fills the screen of its scene, which is not always the main screen: an
+        // iPhone Duo reports its outer screen as the main screen, also while the scene shows on
+        // the inner screen. GPUI lays out the first frame at this geometry before UIKit lays out
+        // the view, and the drawable must have the same size, or that frame shows only in part.
+        let geometry = WindowGeometry {
+            width: screen_bounds_cg.size.width as f32,
+            height: screen_bounds_cg.size.height as f32,
+            scale: scale as f32,
+        };
 
         let metal_frame = CGRect::new(CGPoint::ZERO, screen_bounds_cg.size);
         let view = MetalView::new(metal_frame, main_thread);
@@ -674,9 +678,7 @@ impl IosWindow {
                 .ok_or_else(|| anyhow::anyhow!("UIKit view must have a CAMetalLayer"))?,
             false,
         )?;
-        let pixel_w = (screen_bounds_cg.size.width * scale) as i32;
-        let pixel_h = (screen_bounds_cg.size.height * scale) as i32;
-        renderer.update_drawable_size(size(DevicePixels(pixel_w), DevicePixels(pixel_h)));
+        renderer.update_drawable_size(drawable_size(geometry));
 
         // Auto-resize the Metal view when the parent view changes size
         // (e.g. rotation). UIViewAutoresizingFlexibleWidth | UIViewAutoresizingFlexibleHeight
@@ -772,8 +774,7 @@ impl IosWindow {
             trailing_bar_items: RefCell::default(),
             view,
             text_input_view,
-            bounds: Cell::new(screen_bounds),
-            scale_factor: Cell::new(scale_factor),
+            geometry: Cell::new(geometry),
             input_handler: CallbackSlot::default(),
             request_frame_callback: CallbackSlot::default(),
             force_next_frame: Cell::new(true),
@@ -1362,7 +1363,7 @@ impl IosWindowState {
             .borrow_mut()
             .as_mut()
             .map(|accessibility| {
-                accessibility.elements(&self.view, &window, self.scale_factor.get())
+                accessibility.elements(&self.view, &window, self.geometry.get().scale)
             })
     }
 
@@ -1410,50 +1411,50 @@ impl IosWindowState {
         if self.display_id.replace(display.id()) != display.id() {
             self.display_changed_callback.with(|callback| callback());
         }
-        let scale = display.scale() as f64;
-
-        let width = view_bounds.size.width as f32;
-        let height = view_bounds.size.height as f32;
-        let new_scale = scale as f32;
-
-        let old_bounds = self.bounds.get();
-        let old_scale = self.scale_factor.get();
-
-        let new_size = size(px(width), px(height));
+        let geometry = WindowGeometry {
+            width: view_bounds.size.width as f32,
+            height: view_bounds.size.height as f32,
+            scale: display.scale(),
+        };
+        let old_geometry = self.geometry.get();
         self.notify_insets_changed();
 
-        if old_bounds.size == new_size && (old_scale - new_scale).abs() < 0.01 {
+        if !old_geometry.differs_from(geometry) {
             return;
         }
 
         log::info!(
             "GPUI iOS: Layout changed — {:?} @{:.1}x → {:?} @{:.1}x",
-            old_bounds.size,
-            old_scale,
-            new_size,
-            new_scale,
+            layout_size(old_geometry),
+            old_geometry.scale,
+            layout_size(geometry),
+            geometry.scale,
         );
 
-        // Update stored bounds (in logical pixels, matching GPUI convention).
-        let new_bounds = Bounds {
-            origin: Default::default(),
-            size: new_size,
-        };
-        self.bounds.set(new_bounds);
-        self.scale_factor.set(new_scale);
+        self.geometry.set(geometry);
         // Update the Metal layer's contentsScale so the drawable has the
         // correct pixel dimensions.
-        self.view.layer().setContentsScale(scale);
-
-        let pixel_width = (width * new_scale) as i32;
-        let pixel_height = (height * new_scale) as i32;
+        self.view
+            .layer()
+            .setContentsScale(f64::from(geometry.scale));
         self.renderer
             .lock()
-            .update_drawable_size(size(DevicePixels(pixel_width), DevicePixels(pixel_height)));
+            .update_drawable_size(drawable_size(geometry));
 
         self.resize_callback
-            .with(|callback| callback(new_size, new_scale));
+            .with(|callback| callback(layout_size(geometry), geometry.scale));
     }
+}
+
+/// The size that GPUI lays out a window of `geometry` at.
+fn layout_size(geometry: WindowGeometry) -> Size<Pixels> {
+    size(px(geometry.width), px(geometry.height))
+}
+
+/// The size of the drawable of a window of `geometry`.
+fn drawable_size(geometry: WindowGeometry) -> Size<DevicePixels> {
+    let (width, height) = geometry.drawable_size();
+    size(DevicePixels(width), DevicePixels(height))
 }
 
 /// Whether UIKit can resolve corner configurations, which arrived in iOS 26.
@@ -1527,7 +1528,10 @@ impl HasDisplayHandle for IosWindow {
 
 impl PlatformWindow for IosWindow {
     fn bounds(&self) -> Bounds<Pixels> {
-        self.bounds.get()
+        Bounds {
+            origin: Point::default(),
+            size: self.content_size(),
+        }
     }
 
     fn is_maximized(&self) -> bool {
@@ -1535,11 +1539,11 @@ impl PlatformWindow for IosWindow {
     }
 
     fn window_bounds(&self) -> WindowBounds {
-        WindowBounds::Fullscreen(self.bounds.get())
+        WindowBounds::Fullscreen(self.bounds())
     }
 
     fn content_size(&self) -> Size<Pixels> {
-        self.bounds.get().size
+        layout_size(self.geometry.get())
     }
 
     fn resize(&mut self, _size: Size<Pixels>) {
@@ -1547,7 +1551,7 @@ impl PlatformWindow for IosWindow {
     }
 
     fn scale_factor(&self) -> f32 {
-        self.scale_factor.get()
+        self.geometry.get().scale
     }
 
     fn appearance(&self) -> WindowAppearance {
@@ -1692,7 +1696,7 @@ impl PlatformWindow for IosWindow {
 
     fn draw(&self, scene: &Scene) {
         self.renderer.lock().draw(scene);
-        self.native_views.apply(scene, self.scale_factor.get());
+        self.native_views.apply(scene, self.geometry.get().scale);
     }
 
     unsafe fn attach_native_view(
@@ -1757,7 +1761,7 @@ impl PlatformWindow for IosWindow {
     fn a11y_tree_update(&self, tree_update: gpui::accesskit::TreeUpdate) {
         let window = self.view.ivars().0.borrow().clone();
         if let Some(accessibility) = self.accessibility.borrow_mut().as_mut() {
-            accessibility.update(tree_update, &self.view, &window, self.scale_factor.get());
+            accessibility.update(tree_update, &self.view, &window, self.geometry.get().scale);
         }
     }
 
