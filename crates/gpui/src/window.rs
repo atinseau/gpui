@@ -799,6 +799,11 @@ pub(crate) struct TouchTarget {
     center: Point<Pixels>,
 }
 
+/// The smallest area, centered on a drag handle, where a finger takes it when the pointer is
+/// coarse, see [`Window::insert_drag_handle`]. Handles are thin lines, and a finger would
+/// miss them otherwise.
+const DRAG_HANDLE_MIN_TOUCH_SIZE: Size<Pixels> = size(px(24.), px(24.));
+
 #[cfg(any(test, feature = "test-support"))]
 impl HitboxId {
     /// A placeholder HitboxId exclusively for integration testing API's that
@@ -1080,6 +1085,9 @@ pub(crate) struct Frame {
     pub(crate) scene: Scene,
     pub(crate) hitboxes: Vec<Hitbox>,
     pub(crate) touch_targets: Vec<TouchTarget>,
+    /// The hitboxes that a finger drags from its first contact, see
+    /// [`Window::insert_drag_handle`].
+    pub(crate) drag_handles: Vec<HitboxId>,
     pub(crate) window_control_hitboxes: Vec<(WindowControlArea, Hitbox)>,
     pub(crate) deferred_draws: Vec<DeferredDraw>,
     pub(crate) input_handlers: Vec<Option<PlatformInputHandler>>,
@@ -1101,6 +1109,7 @@ pub(crate) struct Frame {
 pub(crate) struct PrepaintStateIndex {
     hitboxes_index: usize,
     touch_targets_index: usize,
+    drag_handles_index: usize,
     tooltips_index: usize,
     deferred_draws_index: usize,
     dispatch_tree_index: usize,
@@ -1140,6 +1149,7 @@ impl Frame {
             scene: Scene::default(),
             hitboxes: Vec::new(),
             touch_targets: Vec::new(),
+            drag_handles: Vec::new(),
             window_control_hitboxes: Vec::new(),
             deferred_draws: Vec::new(),
             input_handlers: Vec::new(),
@@ -1173,6 +1183,7 @@ impl Frame {
         self.painted_images.clear();
         self.hitboxes.clear();
         self.touch_targets.clear();
+        self.drag_handles.clear();
         self.window_control_hitboxes.clear();
         self.deferred_draws.clear();
         self.tab_stops.clear();
@@ -1695,6 +1706,9 @@ pub struct Window {
     /// [`Self::drag_with_long_press`]. The long press then keeps reporting its moves even if
     /// no element claims it.
     pub(crate) long_press_can_drag: bool,
+    /// Whether the current touch drag started on a drag handle, so that it presses, moves and
+    /// releases the left mouse button, see [`Self::drag_mouse_with_touch`].
+    touch_drag_moves_mouse: bool,
     /// Shows the tooltip of the element under a long press that is starting, if neither a long
     /// press listener nor the secondary click that follows handles it, see
     /// [`Self::click_secondary_with_long_press`].
@@ -2904,6 +2918,7 @@ impl Window {
             long_press_timer: None,
             long_press_capture: None,
             long_press_can_drag: false,
+            touch_drag_moves_mouse: false,
             long_press_tooltip: None,
             refreshing: false,
             activation_observers: SingleSubscriberSet::new(),
@@ -4947,6 +4962,7 @@ impl Window {
         PrepaintStateIndex {
             hitboxes_index: self.next_frame.hitboxes.len(),
             touch_targets_index: self.next_frame.touch_targets.len(),
+            drag_handles_index: self.next_frame.drag_handles.len(),
             tooltips_index: self.next_frame.tooltip_requests.len(),
             deferred_draws_index: self.next_frame.deferred_draws.len(),
             dispatch_tree_index: self.next_frame.dispatch_tree.len(),
@@ -4966,6 +4982,10 @@ impl Window {
                 [range.start.touch_targets_index..range.end.touch_targets_index]
                 .iter()
                 .cloned(),
+        );
+        self.next_frame.drag_handles.extend_from_slice(
+            &self.rendered_frame.drag_handles
+                [range.start.drag_handles_index..range.end.drag_handles_index],
         );
         self.next_frame.tooltip_requests.extend(
             self.rendered_frame.tooltip_requests
@@ -5215,6 +5235,9 @@ impl Window {
             self.next_frame
                 .touch_targets
                 .truncate(index.touch_targets_index);
+            self.next_frame
+                .drag_handles
+                .truncate(index.drag_handles_index);
             self.next_frame
                 .tooltip_requests
                 .truncate(index.tooltips_index);
@@ -6519,6 +6542,29 @@ impl Window {
         });
     }
 
+    /// Makes `hitbox` a drag handle, such as the divider that resizes a panel. A finger drags
+    /// it from its first contact, without the long press that other elements need before they
+    /// drag. Such a drag presses the left mouse button where it starts, moves the mouse with
+    /// the button held and releases it where it ends, so that the handle responds to it with
+    /// its mouse listeners, as to a drag with the mouse.
+    ///
+    /// When the pointer is coarse, see [`Window::primary_pointer_is_coarse`], the handle also
+    /// takes touches in an area of at least 24 points around it, as with
+    /// [`Window::insert_touch_target`]. Nothing changes for the mouse.
+    ///
+    /// A touch drag reaches the handle when it starts where the handle is hovered, and when no
+    /// [`TouchDragEvent`](crate::TouchDragEvent) listener claims it first.
+    ///
+    /// This method should only be called as part of the prepaint phase of element drawing.
+    pub fn insert_drag_handle(&mut self, hitbox: &Hitbox) {
+        self.invalidator.debug_assert_prepaint();
+
+        if self.primary_pointer_is_coarse() {
+            self.insert_touch_target(hitbox, DRAG_HANDLE_MIN_TOUCH_SIZE);
+        }
+        self.next_frame.drag_handles.push(hitbox.id);
+    }
+
     /// Set a hitbox which will act as a control area of the platform window.
     ///
     /// This method should only be called as part of the paint phase of element drawing.
@@ -7011,6 +7057,9 @@ impl Window {
         if let PlatformInput::LongPress(long_press) = &event {
             self.drag_with_long_press(long_press, cx);
         }
+        if let PlatformInput::TouchDrag(touch_drag) = &event {
+            self.drag_mouse_with_touch(touch_drag, cx);
+        }
 
         // Must run after the move is dispatched: the platform owns the gesture afterwards, so this
         // is the last chance for drag listeners to see the pointer leave and reset their state.
@@ -7135,6 +7184,7 @@ impl Window {
                 self.default_prevented = false;
                 let started = touch_drag.phase == crate::TouchPhase::Started;
                 self.dispatch_mouse_event(&touch_drag, cx);
+                self.drag_mouse_with_touch(&touch_drag, cx);
                 if started {
                     self.touch_gestures
                         .resolve_touch_drag(self.default_prevented);
@@ -7282,6 +7332,65 @@ impl Window {
         self.mouse_position = long_press.position;
         if let Some(mouse_event) = mouse_event.mouse_event() {
             self.dispatch_mouse_event(mouse_event, cx);
+        }
+    }
+
+    /// Has a touch drag that starts on a drag handle press the left mouse button where it
+    /// starts, move the mouse with the button held, and release the button where it ends, see
+    /// [`Self::insert_drag_handle`]. Such a drag claims the touch, unless a touch drag listener
+    /// claimed it first. A cancelled drag cancels what the mouse drags before it releases the
+    /// button, so that nothing is dropped.
+    fn drag_mouse_with_touch(&mut self, touch_drag: &crate::TouchDragEvent, cx: &mut App) {
+        if touch_drag.phase == crate::TouchPhase::Started {
+            self.touch_drag_moves_mouse = !self.default_prevented
+                && self
+                    .rendered_frame
+                    .drag_handles
+                    .iter()
+                    .any(|hitbox_id| hitbox_id.is_hovered(self));
+        }
+        if !self.touch_drag_moves_mouse {
+            return;
+        }
+        let mouse_event = match touch_drag.phase {
+            crate::TouchPhase::Started => PlatformInput::MouseDown(MouseDownEvent {
+                button: MouseButton::Left,
+                position: touch_drag.start_position,
+                modifiers: self.modifiers,
+                click_count: 1,
+                first_mouse: false,
+            }),
+            crate::TouchPhase::Moved => PlatformInput::MouseMove(MouseMoveEvent {
+                position: touch_drag.position,
+                pressed_button: Some(MouseButton::Left),
+                modifiers: self.modifiers,
+            }),
+            crate::TouchPhase::Ended | crate::TouchPhase::Cancelled => {
+                self.touch_drag_moves_mouse = false;
+                if touch_drag.phase == crate::TouchPhase::Cancelled && cx.has_active_drag() {
+                    cx.active_drag = None;
+                    self.refresh();
+                }
+                PlatformInput::MouseUp(MouseUpEvent {
+                    button: MouseButton::Left,
+                    position: touch_drag.position,
+                    modifiers: self.modifiers,
+                    click_count: 1,
+                })
+            }
+        };
+        self.mouse_position = match touch_drag.phase {
+            crate::TouchPhase::Started => touch_drag.start_position,
+            _ => touch_drag.position,
+        };
+        let propagate_event = cx.propagate_event;
+        cx.propagate_event = true;
+        if let Some(mouse_event) = mouse_event.mouse_event() {
+            self.dispatch_mouse_event(mouse_event, cx);
+        }
+        cx.propagate_event = propagate_event;
+        if touch_drag.phase == crate::TouchPhase::Started {
+            self.default_prevented = true;
         }
     }
 

@@ -783,6 +783,16 @@ impl Interactivity {
         self.min_touch_target = Some(min_size);
     }
 
+    /// Makes this element a drag handle, such as the divider that resizes a panel, that a
+    /// finger drags from its first contact, without a long press, and that takes touches in
+    /// an area of at least 24 points around it when the pointer is coarse.
+    /// The imperative API equivalent to [`InteractiveElement::drag_handle`].
+    ///
+    /// See [`Window::insert_drag_handle`] for details.
+    pub fn drag_handle(&mut self) {
+        self.drag_handle = true;
+    }
+
     /// Block non-scroll mouse interactions with elements behind this element's hitbox.
     /// The imperative API equivalent to [`InteractiveElement::block_mouse_except_scroll`].
     ///
@@ -1335,6 +1345,20 @@ pub trait InteractiveElement: Sized {
     /// See [`Window::insert_touch_target`] for details.
     fn min_touch_target(mut self, min_size: Size<Pixels>) -> Self {
         self.interactivity().min_touch_target(min_size);
+        self
+    }
+
+    /// Makes this element a drag handle, such as the divider that resizes a panel. A finger
+    /// drags it from its first contact, without the long press that other elements need, and
+    /// its mouse listeners, such as [`InteractiveElement::on_drag`], respond to that drag as
+    /// to a drag with the mouse. When the pointer is coarse, the handle also takes touches in
+    /// an area of at least 24 points around it, without changing its layout. Nothing changes
+    /// for the mouse.
+    /// The fluent API equivalent to [`Interactivity::drag_handle`].
+    ///
+    /// See [`Window::insert_drag_handle`] for details.
+    fn drag_handle(mut self) -> Self {
+        self.interactivity().drag_handle();
         self
     }
 
@@ -2313,6 +2337,7 @@ pub struct Interactivity {
     pub(crate) window_control: Option<WindowControlArea>,
     pub(crate) hitbox_behavior: HitboxBehavior,
     pub(crate) min_touch_target: Option<Size<Pixels>>,
+    pub(crate) drag_handle: bool,
     pub(crate) tab_index: Option<isize>,
     pub(crate) tab_group: bool,
     pub(crate) tab_stop: bool,
@@ -2524,6 +2549,11 @@ impl Interactivity {
                             {
                                 window.insert_touch_target(hitbox, min_size);
                             }
+                            if let Some(hitbox) = hitbox.as_ref()
+                                && self.drag_handle
+                            {
+                                window.insert_drag_handle(hitbox);
+                            }
 
                             // Window prepaint checks whether the active tooltip is still hovered
                             // after this, so it needs the bounds from this frame rather than the
@@ -2555,6 +2585,7 @@ impl Interactivity {
         self.hitbox_behavior != HitboxBehavior::Normal
             || self.window_control.is_some()
             || self.min_touch_target.is_some()
+            || self.drag_handle
             || style.mouse_cursor.is_some()
             || self.group.is_some()
             || self.scroll_offset.is_some()
@@ -4862,6 +4893,158 @@ mod tests {
         long_press(cx, TouchPhase::Cancelled, point(px(60.), px(25.)));
         assert!(!cx.update(|_, cx| cx.has_active_drag()));
         assert_eq!(drops.borrow().len(), 1);
+    }
+
+    /// A drag handle 4 points wide at `x = 100`, over a background that counts its scroll
+    /// events and records where a drag of the handle moves.
+    struct DragHandleTestView {
+        drag_moves: Rc<RefCell<Vec<Pixels>>>,
+        scrolls: Rc<Cell<usize>>,
+    }
+
+    struct DraggedHandle;
+
+    impl Render for DraggedHandle {
+        fn render(&mut self, _: &mut Window, _: &mut Context<Self>) -> impl IntoElement {
+            crate::Empty
+        }
+    }
+
+    impl Render for DragHandleTestView {
+        fn render(&mut self, _: &mut Window, _: &mut Context<Self>) -> impl IntoElement {
+            let drag_moves = self.drag_moves.clone();
+            let scrolls = self.scrolls.clone();
+            div()
+                .size_full()
+                .relative()
+                .on_scroll(move |_, _, _| scrolls.set(scrolls.get() + 1))
+                .on_drag_move(move |event: &DragMoveEvent<DraggedHandle>, _, _| {
+                    drag_moves.borrow_mut().push(event.event.position.x)
+                })
+                .child(
+                    div()
+                        .id("handle")
+                        .absolute()
+                        .top_0()
+                        .left(px(100.))
+                        .w(px(4.))
+                        .h_full()
+                        .drag_handle()
+                        .on_drag(DraggedHandle, |_, _, _, cx| cx.new(|_| DraggedHandle)),
+                )
+        }
+    }
+
+    fn add_drag_handle_test_view(
+        cx: &mut TestAppContext,
+    ) -> (
+        Rc<RefCell<Vec<Pixels>>>,
+        Rc<Cell<usize>>,
+        &mut crate::VisualTestContext,
+    ) {
+        let drag_moves = Rc::new(RefCell::new(Vec::new()));
+        let scrolls = Rc::new(Cell::new(0));
+        let (_, cx) = cx.add_window_view({
+            let drag_moves = drag_moves.clone();
+            let scrolls = scrolls.clone();
+            |_, _| DragHandleTestView {
+                drag_moves,
+                scrolls,
+            }
+        });
+        cx.run_until_parked();
+        (drag_moves, scrolls, cx)
+    }
+
+    fn simulate_touch(cx: &mut crate::VisualTestContext, id: u64, phase: TouchPhase, x: f32) {
+        cx.simulate_event(TouchEvent {
+            id: TouchId(id),
+            phase,
+            position: point(px(x), px(50.)),
+            predicted_position: None,
+            force: None,
+            timestamp: None,
+        });
+    }
+
+    #[gpui::test]
+    fn test_finger_drags_a_drag_handle_from_its_first_contact(cx: &mut TestAppContext) {
+        let (drag_moves, scrolls, cx) = add_drag_handle_test_view(cx);
+        cx.simulate_primary_pointer_change(true);
+
+        // Ten points beside the handle, in the area where a finger takes it, a drag moves the
+        // handle as the mouse would, without waiting for a long press.
+        simulate_touch(cx, 1, TouchPhase::Started, 112.);
+        simulate_touch(cx, 1, TouchPhase::Moved, 140.);
+        assert!(cx.update(|_, cx| cx.has_active_drag()));
+        simulate_touch(cx, 1, TouchPhase::Moved, 150.);
+        simulate_touch(cx, 1, TouchPhase::Ended, 150.);
+        assert_eq!(*drag_moves.borrow(), [px(150.)]);
+        assert!(!cx.update(|_, cx| cx.has_active_drag()));
+        assert_eq!(scrolls.get(), 0);
+
+        // A cancelled drag ends without a drop.
+        simulate_touch(cx, 2, TouchPhase::Started, 102.);
+        simulate_touch(cx, 2, TouchPhase::Moved, 130.);
+        assert!(cx.update(|_, cx| cx.has_active_drag()));
+        simulate_touch(cx, 2, TouchPhase::Cancelled, 130.);
+        assert!(!cx.update(|_, cx| cx.has_active_drag()));
+
+        // Out of that area, the same drag scrolls.
+        drag_moves.borrow_mut().clear();
+        simulate_touch(cx, 3, TouchPhase::Started, 130.);
+        simulate_touch(cx, 3, TouchPhase::Moved, 170.);
+        simulate_touch(cx, 3, TouchPhase::Ended, 170.);
+        assert!(drag_moves.borrow().is_empty());
+        assert!(!cx.update(|_, cx| cx.has_active_drag()));
+        assert!(scrolls.get() > 0);
+    }
+
+    #[gpui::test]
+    fn test_drag_handle_keeps_its_bounds_for_the_mouse(cx: &mut TestAppContext) {
+        let (drag_moves, scrolls, cx) = add_drag_handle_test_view(cx);
+
+        // Beside the handle, the mouse misses it.
+        cx.simulate_mouse_down(
+            point(px(112.), px(50.)),
+            MouseButton::Left,
+            Modifiers::none(),
+        );
+        cx.simulate_mouse_move(
+            point(px(150.), px(50.)),
+            MouseButton::Left,
+            Modifiers::none(),
+        );
+        cx.simulate_mouse_up(
+            point(px(150.), px(50.)),
+            MouseButton::Left,
+            Modifiers::none(),
+        );
+        assert!(drag_moves.borrow().is_empty());
+
+        // On the handle, the mouse drags it.
+        cx.simulate_mouse_down(
+            point(px(102.), px(50.)),
+            MouseButton::Left,
+            Modifiers::none(),
+        );
+        for x in [140., 150.] {
+            cx.simulate_mouse_move(point(px(x), px(50.)), MouseButton::Left, Modifiers::none());
+        }
+        cx.simulate_mouse_up(
+            point(px(150.), px(50.)),
+            MouseButton::Left,
+            Modifiers::none(),
+        );
+        assert_eq!(*drag_moves.borrow(), [px(150.)]);
+
+        // Without a coarse pointer, a finger beside the handle scrolls.
+        drag_moves.borrow_mut().clear();
+        simulate_touch(cx, 1, TouchPhase::Started, 112.);
+        simulate_touch(cx, 1, TouchPhase::Moved, 150.);
+        simulate_touch(cx, 1, TouchPhase::Ended, 150.);
+        assert!(drag_moves.borrow().is_empty());
+        assert!(scrolls.get() > 0);
     }
 
     /// A square with a tooltip at the top left, which may open a menu on a secondary click, in a

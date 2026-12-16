@@ -53,6 +53,7 @@ renames **Unreleased** to the version and date, and starts a new empty
 
 ### Added
 
+- gpui: `InteractiveElement::drag_handle` and `Window::insert_drag_handle` make an element a drag handle, such as the divider that resizes a panel. A finger drags it from its first contact, without the long press that other elements need. The drag presses the left mouse button where it starts, moves the mouse with the button held and releases it where it ends, so `on_drag`, `on_drag_move` and other mouse listeners respond as to a drag with the mouse. When the pointer is coarse, the handle also takes touches in an area of at least 24 points around it, as with `min_touch_target`, without changing its layout. Nothing changes for the mouse.
 - gpui: `VisualTestContext::virtual_keyboard_requests` counts the requests of a test window for the software keyboard, so that tests can check that a component calls `Window::request_virtual_keyboard`.
 - gpui_platform_ios: `App::set_window_appearance` forces the light or dark style of UIKit on every window, so that native controls such as the items of the navigation bar match the app's theme. `None` follows the system again.
 - gpui_platform_ios: VoiceOver reads the controls inside an element, such as the close button of a tab, as elements of their own that follow it, and their labels no longer join the text of that element. Disabled buttons, which have no action, read as dimmed buttons. The accessibility tree JSON of `Window::debug_a11y_tree_json` reports disabled nodes.
