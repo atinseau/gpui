@@ -8,6 +8,8 @@
 mod accessibility;
 #[cfg(target_os = "ios")]
 pub mod ios;
+#[cfg(any(target_os = "ios", test))]
+mod key_repeat;
 
 #[cfg(target_os = "ios")]
 pub use ios::{IosPlatform, current_platform};

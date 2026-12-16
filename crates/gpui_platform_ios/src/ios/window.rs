@@ -14,14 +14,16 @@ use super::events::*;
 use super::native_views::NativeViews;
 use super::text_input::TextInputView;
 use super::{CallbackSlot, IosDisplay, platform::IosPlatformState};
+use crate::key_repeat::KeyRepeat;
 
 use gpui::{
     AnyWindowHandle, BackGestureEvent, BackGesturePhase, Bounds, Capslock, Corners, DevicePixels,
-    DispatchEventResult, DisplayId, Edges, GpuSpecs, Modifiers, Pixels, PlatformAtlas,
-    PlatformDisplay, PlatformInput, PlatformInputHandler, PlatformWindow, Point, PromptButton,
-    PromptLevel, RequestFrameOptions, Scene, Size, TextInputConfiguration, TextInputStateChange,
-    TouchEvent, TouchId, TouchPhase, WindowAppearance, WindowBackgroundAppearance, WindowBounds,
-    WindowControlArea, WindowInsets, WindowParams, WindowVisibility, px, size,
+    DispatchEventResult, DisplayId, Edges, GpuSpecs, KeyDownEvent, Keystroke, Modifiers, Pixels,
+    PlatformAtlas, PlatformDisplay, PlatformInput, PlatformInputHandler, PlatformWindow, Point,
+    PromptButton, PromptLevel, RequestFrameOptions, Scene, Size, TextInputConfiguration,
+    TextInputStateChange, TouchEvent, TouchId, TouchPhase, WindowAppearance,
+    WindowBackgroundAppearance, WindowBounds, WindowControlArea, WindowInsets, WindowParams,
+    WindowVisibility, px, size,
 };
 use gpui_platform_apple::{
     main_thread_marker,
@@ -42,7 +44,7 @@ use objc2_ui_kit::NSObjectUIAccessibility as _;
 use objc2_ui_kit::UICoordinateSpace as _;
 use objc2_ui_kit::UIPopoverPresentationControllerSourceItem as _;
 use objc2_ui_kit::{
-    NSValueUIGeometryExtensions, UIKeyboardFrameEndUserInfoKey,
+    NSValueUIGeometryExtensions, UIKeyboardFrameEndUserInfoKey, UIKeyboardHIDUsage,
     UIKeyboardWillChangeFrameNotification, UIKeyboardWillHideNotification, UIStatusBarStyle,
 };
 use objc2_ui_kit::{
@@ -64,6 +66,14 @@ use std::{
 };
 
 const KEYBOARD_DISMISS_DISTANCE: Pixels = px(24.);
+
+/// How long a key of a hardware keyboard stays down before it repeats. iOS does not give apps
+/// the Key Repeat settings of the user, so this is their default.
+const KEY_REPEAT_DELAY: std::time::Duration = std::time::Duration::from_millis(500);
+
+/// How often a held key repeats, once it does. This is the default of the Key Repeat settings
+/// of iOS, as for [`KEY_REPEAT_DELAY`].
+const KEY_REPEAT_INTERVAL: std::time::Duration = std::time::Duration::from_millis(100);
 
 #[derive(Clone, Copy)]
 struct KeyboardDismissTouch {
@@ -534,6 +544,8 @@ pub(crate) struct IosWindowState {
     mouse_position: Cell<Point<Pixels>>,
     /// Current modifiers
     modifiers: Cell<Modifiers>,
+    /// The held key of a hardware keyboard that repeats, see [`Self::repeat_key`].
+    key_repeat: RefCell<KeyRepeat<UIKeyboardHIDUsage>>,
     renderer: Mutex<MetalRenderer>,
     native_views: Rc<NativeViews>,
     /// The tree and the elements that VoiceOver reads, once GPUI initializes accessibility.
@@ -701,6 +713,7 @@ impl IosWindow {
             keyboard_frame: Cell::new(None),
             mouse_position: Cell::new(Point::default()),
             modifiers: Cell::new(Modifiers::default()),
+            key_repeat: RefCell::default(),
             renderer: Mutex::new(renderer),
             native_views: Rc::default(),
             accessibility: RefCell::new(None),
@@ -1114,25 +1127,86 @@ impl IosWindowState {
             .iter()
             .filter(|press| {
                 if composing {
+                    self.key_repeat.borrow_mut().stop();
                     return true;
                 }
-                let Some(input) = press
-                    .key(main_thread)
-                    .and_then(|key| key_input(&key, phase))
-                else {
+                let Some(key) = press.key(main_thread) else {
                     return true;
                 };
-                if let PlatformInput::ModifiersChanged(event) = &input {
-                    self.modifiers.set(event.modifiers);
-                }
+                let Some(input) = key_input(&key, phase) else {
+                    return true;
+                };
+                let key_code = key.keyCode();
+                let repeated_keystroke = match &input {
+                    PlatformInput::KeyDown(event) => Some(event.keystroke.clone()),
+                    PlatformInput::KeyUp(_) => {
+                        self.key_repeat.borrow_mut().release(&key_code);
+                        None
+                    }
+                    PlatformInput::ModifiersChanged(event) => {
+                        self.modifiers.set(event.modifiers);
+                        self.key_repeat.borrow_mut().stop();
+                        None
+                    }
+                    _ => None,
+                };
                 let handled = self
                     .input_callback
                     .with(|callback| !callback(input).propagate)
                     .unwrap_or(false);
+                if let Some(keystroke) = repeated_keystroke {
+                    if handled {
+                        self.repeat_key(key_code, keystroke);
+                    } else {
+                        self.key_repeat.borrow_mut().stop();
+                    }
+                }
                 !handled
             })
             .collect::<Vec<_>>();
         NSSet::from_retained_slice(&unhandled)
+    }
+
+    /// Repeats a held key whose press GPUI handled, until it goes up, another key goes down, a
+    /// modifier changes, the window stops receiving keys or GPUI stops handling it. UIKit sends
+    /// a single press for a held key, and repeats only the text that it types itself, which
+    /// GPUI's unhandled keys reach.
+    fn repeat_key(&self, key_code: UIKeyboardHIDUsage, keystroke: Keystroke) {
+        let generation = self.key_repeat.borrow_mut().start(key_code);
+        let Some(platform) = self.platform.upgrade() else {
+            return;
+        };
+        let background_executor = platform.background_executor.clone();
+        let window = self.view.ivars().0.borrow().clone();
+        platform
+            .foreground_executor
+            .spawn(async move {
+                let mut delay = KEY_REPEAT_DELAY;
+                loop {
+                    background_executor.timer(delay).await;
+                    delay = KEY_REPEAT_INTERVAL;
+                    let Some(window) = window.upgrade() else {
+                        return;
+                    };
+                    if !window.key_repeat.borrow().repeats(generation) {
+                        return;
+                    }
+                    let input = PlatformInput::KeyDown(KeyDownEvent {
+                        keystroke: keystroke.clone(),
+                        is_held: true,
+                        prefer_character_input: false,
+                    });
+                    let handled = window
+                        .input_callback
+                        .with(|callback| !callback(input).propagate)
+                        .unwrap_or(false);
+                    if !handled {
+                        window.key_repeat.borrow_mut().stop();
+                        return;
+                    }
+                }
+            })
+            .detach();
     }
 
     /// Makes the view controller the first responder while the text input is not, so that the
@@ -1173,6 +1247,10 @@ impl IosWindowState {
     pub(super) fn notify_active_status_change(&self, is_active: bool) {
         log::info!("GPUI iOS: Window active status changed to: {}", is_active);
 
+        if !is_active {
+            // The window no longer receives the key going up.
+            self.key_repeat.borrow_mut().stop();
+        }
         self.active_status_callback
             .with(|callback| callback(is_active));
     }
