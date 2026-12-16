@@ -143,6 +143,13 @@ define_class!(
                 && self.ivars().keyboard_eligible.get()
         }
 
+        // The view sits at the caret, over the content that GPUI draws, so touches go through it
+        // to that content.
+        #[unsafe(method_id(hitTest:withEvent:))]
+        fn hit_test(&self, _point: CGPoint, _event: Option<&UIEvent>) -> Option<Retained<UIView>> {
+            None
+        }
+
         #[unsafe(method(resignFirstResponder))]
         fn resign_first_responder(&self) -> bool {
             let was_first_responder = self.isFirstResponder();
@@ -529,6 +536,14 @@ impl TextInputView {
         *self.ivars().window.0.borrow_mut() = window;
     }
 
+    /// Moves the view to the caret, or to the text being composed, in the coordinates of the
+    /// window. UIKit places what follows the typed text around the first responder, such as
+    /// the dictation indicator and the input mode indicator, and VoiceOver reads the text
+    /// being edited there.
+    pub(super) fn move_to_caret(&self, bounds: gpui::Bounds<gpui::Pixels>) {
+        self.setFrame(nonempty_caret_rect(native_rect(bounds)));
+    }
+
     fn validated_offset(&self, position: &UITextPosition) -> Option<usize> {
         let position = position.downcast_ref::<TextPosition>()?;
         Rc::ptr_eq(&position.ivars().session, &self.ivars().session.borrow())
@@ -819,6 +834,7 @@ pub(super) mod tests {
     )]
     pub(crate) fn native_protocol_smoke_test(main_thread: MainThreadMarker) {
         stale_native_objects_test(main_thread);
+        view_follows_the_caret_and_passes_touches_through(main_thread);
         let view = TextInputView::new(CGRect::ZERO, main_thread);
         let position = view.new_position(3);
         assert_eq!(view.validated_offset(&position), Some(3));
@@ -1075,6 +1091,26 @@ pub(super) mod tests {
                 )
                 .is_none()
         );
+    }
+
+    fn view_follows_the_caret_and_passes_touches_through(main_thread: MainThreadMarker) {
+        let container = UIView::new(main_thread);
+        container.setFrame(CGRect::new(CGPoint::ZERO, CGSize::new(400., 800.)));
+        let view = TextInputView::new(CGRect::new(CGPoint::ZERO, CGSize::new(1., 1.)), main_thread);
+        container.addSubview(&view);
+
+        view.move_to_caret(gpui::bounds(
+            gpui::point(px(120.), px(340.)),
+            gpui::size(px(0.), px(18.)),
+        ));
+        assert_eq!(
+            view.frame(),
+            CGRect::new(CGPoint::new(120., 340.), CGSize::new(1., 18.))
+        );
+
+        // A touch on the caret reaches the content under it.
+        let hit = container.hitTest_withEvent(CGPoint::new(120.5, 345.), None);
+        assert!(hit.is_some_and(|hit| &*hit == &*container));
     }
 
     #[allow(

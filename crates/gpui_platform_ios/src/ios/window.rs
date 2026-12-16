@@ -1502,8 +1502,8 @@ impl PlatformWindow for IosWindow {
         None
     }
 
-    fn update_ime_position(&self, _bounds: Bounds<Pixels>) {
-        // iOS handles IME positioning automatically
+    fn update_ime_position(&self, bounds: Bounds<Pixels>) {
+        self.text_input_view.move_to_caret(bounds);
     }
 
     fn insets(&self) -> WindowInsets {
