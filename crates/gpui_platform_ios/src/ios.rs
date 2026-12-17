@@ -54,8 +54,8 @@ pub(crate) use display::*;
 pub use platform::*;
 pub(crate) use window::*;
 pub use window::{
-    NavigationBarItem, set_leading_navigation_bar_item, set_status_bar_style,
-    set_trailing_navigation_bar_items,
+    NavigationBarItem, NavigationBarMenuItem, set_leading_navigation_bar_item,
+    set_status_bar_style, set_trailing_navigation_bar_items,
 };
 
 /// Returns the native platform implementation for iOS.

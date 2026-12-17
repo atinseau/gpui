@@ -39,6 +39,7 @@ renames **Unreleased** to the version and date, and starts a new empty
 
 ### Breaking changes
 
+- gpui_platform_ios: `ios::NavigationBarItem` has a new `menu: Vec<Vec<NavigationBarMenuItem>>` field, the menu that a long press on the item shows, in groups that UIKit separates, as a right click on the same control would on the desktop. Each `ios::NavigationBarMenuItem` has a title, a checkmark and a callback. Code that builds a `NavigationBarItem` should set `menu`, or an empty `Vec` to keep the long press showing the title of the item.
 - gpui: `WindowInsets` has a new `bar_items: Vec<Bounds<Pixels>>` field, the bounds of the items that system bars show over the safe area on behalf of the app, which content placed in the safe area should stay clear of. Code that builds `WindowInsets` should set it, or end the struct expression with `..Default::default()`.
 - gpui: `TouchEvent` has a new `timestamp: Option<Instant>` field, the time the platform sampled the touch, and `gpui` re-exports `Instant`. Fling velocity is estimated from it when set. Code that builds a `TouchEvent` should set `timestamp`, or `None` to keep using dispatch time. ([#366](https://github.com/zed-industries/gpui/pull/366))
 - gpui: `Underline` replaces its `pad` field with `wave_thickness`, the underline's thickness in device pixels before rounding, which sets the period and amplitude of a wavy underline. Code that builds `Underline` primitives directly should set it to the logical thickness times the scale factor. ([#435](https://github.com/zed-industries/gpui/pull/435))

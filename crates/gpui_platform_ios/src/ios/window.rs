@@ -49,11 +49,12 @@ use objc2_ui_kit::{
 };
 use objc2_ui_kit::{
     UIAccessibilityContrast, UIAction, UIBarButtonItem, UICornerConfiguration, UICornerRadius,
-    UIEvent, UIFontMetrics, UIGestureRecognizer, UIGestureRecognizerDelegate, UIImage,
-    UINavigationController, UIPanGestureRecognizer, UIPress, UIPressesEvent, UIRectCorner,
-    UIRectEdge, UIScreen, UIScreenEdgePanGestureRecognizer, UIScrollTypeMask, UITouch,
-    UITraitCollection, UITraitEnvironment, UIUserInterfaceLayoutDirection, UIUserInterfaceStyle,
-    UIView, UIViewAutoresizing, UIViewController, UIWindow, UIWindowScene,
+    UIEvent, UIFontMetrics, UIGestureRecognizer, UIGestureRecognizerDelegate, UIImage, UIMenu,
+    UIMenuElement, UIMenuElementState, UIMenuOptions, UINavigationController,
+    UIPanGestureRecognizer, UIPress, UIPressesEvent, UIRectCorner, UIRectEdge, UIScreen,
+    UIScreenEdgePanGestureRecognizer, UIScrollTypeMask, UITouch, UITraitCollection,
+    UITraitEnvironment, UIUserInterfaceLayoutDirection, UIUserInterfaceStyle, UIView,
+    UIViewAutoresizing, UIViewController, UIWindow, UIWindowScene,
 };
 use parking_lot::Mutex;
 use raw_window_handle::{HasDisplayHandle, HasWindowHandle, UiKitDisplayHandle, UiKitWindowHandle};
@@ -252,7 +253,8 @@ fn has_vertical_bar(view: &UIView) -> bool {
 pub struct NavigationBarItem {
     /// The name of the SF Symbol that the item shows.
     pub system_image: String,
-    /// What the item does, for VoiceOver and for the long press on the item.
+    /// What the item does, for VoiceOver, for the long press on an item without a menu, and
+    /// as the title of its menu.
     pub title: String,
     pub enabled: bool,
     /// Whether the item shows as selected, such as the item of a panel that is open.
@@ -260,6 +262,19 @@ pub struct NavigationBarItem {
     /// Called when the user presses the item. UIKit calls it outside GPUI's event dispatch,
     /// so it must not update the app synchronously. Send the press to a task instead.
     pub on_press: Box<dyn Fn()>,
+    /// The menu that a long press on the item shows, as a right click on the same control
+    /// would on the desktop, in groups that UIKit separates. Empty for an item without a menu.
+    pub menu: Vec<Vec<NavigationBarMenuItem>>,
+}
+
+/// An entry of the menu of a navigation bar item, see [`NavigationBarItem::menu`].
+pub struct NavigationBarMenuItem {
+    pub title: String,
+    /// Whether the entry shows a checkmark, such as the entry of the current choice.
+    pub checked: bool,
+    /// Called when the user picks the entry. Like [`NavigationBarItem::on_press`], UIKit calls
+    /// it outside GPUI's event dispatch.
+    pub on_select: Box<dyn Fn()>,
 }
 
 /// Sets the item at the leading edge of the navigation bar of `window`, such as a back
@@ -400,19 +415,26 @@ fn bar_button_item(
     bar_button_item
 }
 
-/// Gives `bar_button_item` the action, the state and the symbol of `item`.
+/// Gives `bar_button_item` the action, the state, the symbol and the menu of `item`.
 fn update_bar_button_item(
     bar_button_item: &UIBarButtonItem,
     item: NavigationBarItem,
     main_thread: MainThreadMarker,
 ) {
-    let on_press = item.on_press;
+    let NavigationBarItem {
+        system_image,
+        title,
+        enabled,
+        selected,
+        on_press,
+        menu,
+    } = item;
     let handler = block2::RcBlock::new(move |_: NonNull<UIAction>| on_press());
-    let image = UIImage::systemImageNamed(&NSString::from_str(&item.system_image));
+    let image = UIImage::systemImageNamed(&NSString::from_str(&system_image));
     // SAFETY: The handler is a live block, which UIKit copies.
     let action = unsafe {
         UIAction::actionWithTitle_image_identifier_handler(
-            &NSString::from_str(&item.title),
+            &NSString::from_str(&title),
             image.as_deref(),
             None,
             block2::RcBlock::as_ptr(&handler),
@@ -420,8 +442,72 @@ fn update_bar_button_item(
         )
     };
     bar_button_item.setPrimaryAction(Some(&action));
-    bar_button_item.setEnabled(item.enabled);
-    bar_button_item.setSelected(item.selected);
+    // With a primary action, UIKit shows the menu on a long press and performs the action on
+    // a tap.
+    bar_button_item.setMenu(bar_item_menu(&title, menu, main_thread).as_deref());
+    bar_button_item.setEnabled(enabled);
+    bar_button_item.setSelected(selected);
+}
+
+/// The menu of a bar item titled `title`, with an inline menu for each group of entries, as
+/// UIKit separates them. `None` without entries.
+fn bar_item_menu(
+    title: &str,
+    groups: Vec<Vec<NavigationBarMenuItem>>,
+    main_thread: MainThreadMarker,
+) -> Option<Retained<UIMenu>> {
+    let groups: Vec<Retained<UIMenuElement>> = groups
+        .into_iter()
+        .filter(|group| !group.is_empty())
+        .map(|group| {
+            let entries: Vec<Retained<UIMenuElement>> = group
+                .into_iter()
+                .map(|entry| Retained::into_super(bar_item_menu_action(entry, main_thread)))
+                .collect();
+            Retained::into_super(UIMenu::menuWithTitle_image_identifier_options_children(
+                &NSString::new(),
+                None,
+                None,
+                UIMenuOptions::DisplayInline,
+                &NSArray::from_retained_slice(&entries),
+                main_thread,
+            ))
+        })
+        .collect();
+    if groups.is_empty() {
+        return None;
+    }
+    Some(UIMenu::menuWithTitle_children(
+        &NSString::from_str(title),
+        &NSArray::from_retained_slice(&groups),
+        main_thread,
+    ))
+}
+
+fn bar_item_menu_action(
+    entry: NavigationBarMenuItem,
+    main_thread: MainThreadMarker,
+) -> Retained<UIAction> {
+    let NavigationBarMenuItem {
+        title,
+        checked,
+        on_select,
+    } = entry;
+    let handler = block2::RcBlock::new(move |_: NonNull<UIAction>| on_select());
+    // SAFETY: The handler is a live block, which UIKit copies.
+    let action = unsafe {
+        UIAction::actionWithTitle_image_identifier_handler(
+            &NSString::from_str(&title),
+            None,
+            None,
+            block2::RcBlock::as_ptr(&handler),
+            main_thread,
+        )
+    };
+    if checked {
+        action.setState(UIMenuElementState::On);
+    }
+    action
 }
 
 /// Set the iOS status bar content style (light or dark text/icons).
