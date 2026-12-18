@@ -32,10 +32,11 @@ name = "window"
 path = "tests/window.rs"
 harness = false
 
-# The accessibility model is plain Rust, which tests run on any platform.
+# The accessibility model and the accessory keys are plain Rust, which tests run on any platform.
 [dev-dependencies]
 accesskit.workspace = true
 accesskit_consumer.workspace = true
+gpui.workspace = true
 
 [features]
 runtime_shaders = ["gpui_renderer_metal/runtime_shaders"]
@@ -79,6 +80,7 @@ objc2-ui-kit = { workspace = true, features = [
     "UIPopoverPresentationControllerSourceItem",
     "UIPress",
     "UIPressesEvent",
+    "UIToolbar",
 ] }
 objc2-quartz-core = { workspace = true, features = ["CADisplayLink", "CAFrameRateRange", "CAMetalLayer"] }
 objc2-core-foundation = { workspace = true, default-features = true }

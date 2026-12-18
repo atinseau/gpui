@@ -1,10 +1,13 @@
 use super::events::KeyPhase;
 use super::window::{IosWindowState, WindowReference};
+use crate::accessory_keys::{
+    AccessoryKeyLabel, ModifierLatch, accessory_key_label, accessory_key_press, typed_key_press,
+};
 use crate::backward_deletion::{BackwardDeletion, backward_deletion};
 use crate::text_input_responder::TextInputResponder;
 use gpui::{
-    Autocapitalize, Keystroke, PlatformInputHandler, TextInputAction, TextInputConfiguration,
-    TextInputStateChange, px,
+    AccessoryKey, Autocapitalize, Keystroke, Modifiers, PlatformInputHandler, TextInputAction,
+    TextInputConfiguration, TextInputStateChange, px,
 };
 use objc2::rc::{Retained, Weak};
 use objc2::runtime::{AnyObject, ProtocolObject};
@@ -127,6 +130,16 @@ pub(super) struct TextInputIvars {
     selection_changed: Cell<bool>,
     content_changed: Cell<bool>,
     native_edit: Cell<bool>,
+    /// The bar of the accessory keys of the configuration, above the software keyboard.
+    accessory_bar: RefCell<Option<AccessoryBar>>,
+    modifier_latch: Cell<ModifierLatch>,
+}
+
+/// The toolbar that shows the accessory keys, and its items for modifiers, which show whether
+/// they are latched.
+struct AccessoryBar {
+    toolbar: Retained<UIToolbar>,
+    modifier_items: Vec<(Modifiers, Retained<UIBarButtonItem>)>,
 }
 
 define_class!(
@@ -139,6 +152,15 @@ define_class!(
     unsafe impl NSObjectProtocol for TextInputView {}
 
     impl TextInputView {
+        #[unsafe(method_id(inputAccessoryView))]
+        fn input_accessory_view(&self) -> Option<Retained<UIView>> {
+            self.ivars()
+                .accessory_bar
+                .borrow()
+                .as_ref()
+                .map(|bar| Retained::into_super(bar.toolbar.clone()))
+        }
+
         #[unsafe(method(canBecomeFirstResponder))]
         fn can_become_first_responder(&self) -> bool {
             self.ivars().responder.get().wants_first_responder()
@@ -236,10 +258,25 @@ define_class!(
         }
         #[unsafe(method(insertText:))]
         fn insert_text(&self, text: &NSString) {
-            self.edit(|handler| handler.replace_text_in_range(None, &text.to_string()));
+            let text = text.to_string();
+            // Latched accessory modifiers turn the key typed on the software keyboard into a
+            // key press, such as ctrl-c.
+            let latch = self.ivars().modifier_latch.get();
+            if latch.is_latched()
+                && let Some(keystroke) = typed_key_press(&text, self.take_latched_modifiers())
+            {
+                self.press_key(keystroke);
+                return;
+            }
+            self.edit(|handler| handler.replace_text_in_range(None, &text));
         }
         #[unsafe(method(deleteBackward))]
         fn delete_backward(&self) {
+            if self.ivars().modifier_latch.get().is_latched() {
+                let modifiers = self.take_latched_modifiers();
+                self.press_key(accessory_key_press("backspace", modifiers));
+                return;
+            }
             let mut press_backspace = false;
             self.edit(|handler| {
                 let Some(selection) = handler.selected_text_range(false) else { return; };
@@ -263,8 +300,7 @@ define_class!(
             });
             // The text input handler is released, so GPUI can dispatch the key to it.
             if press_backspace {
-                let backspace = Keystroke::parse("backspace").expect("backspace is a key");
-                self.ivars().window.with_window(|window| window.press_key(backspace));
+                self.press_key(accessory_key_press("backspace", Modifiers::default()));
             }
         }
     }
@@ -542,6 +578,8 @@ impl TextInputView {
             selection_changed: Cell::new(false),
             content_changed: Cell::new(false),
             native_edit: Cell::new(false),
+            accessory_bar: RefCell::new(None),
+            modifier_latch: Cell::new(ModifierLatch::default()),
         });
         unsafe { msg_send![super(this), initWithFrame: frame] }
     }
@@ -693,6 +731,100 @@ impl TextInputView {
         }
     }
 
+    /// A toolbar with an item for each of `keys`, spread over its width, which UIKit shows above
+    /// the software keyboard.
+    fn accessory_bar(&self, keys: &[AccessoryKey]) -> AccessoryBar {
+        let main_thread = self.mtm();
+        let toolbar = UIToolbar::initWithFrame(
+            UIToolbar::alloc(main_thread),
+            CGRect::new(CGPoint::ZERO, CGSize::new(320., 44.)),
+        );
+        toolbar.setAutoresizingMask(UIViewAutoresizing::FlexibleWidth);
+        let mut items = Vec::new();
+        let mut modifier_items = Vec::new();
+        for key in keys {
+            let view = Weak::from_retained(&self.retain());
+            let pressed = key.clone();
+            let handler = block2::RcBlock::new(move |_: std::ptr::NonNull<UIAction>| {
+                if let Some(view) = view.load() {
+                    view.press_accessory_key(&pressed);
+                }
+            });
+            let (title, image) = match accessory_key_label(key) {
+                AccessoryKeyLabel::Symbol(symbol) => (
+                    NSString::new(),
+                    UIImage::systemImageNamed(&NSString::from_str(symbol)),
+                ),
+                AccessoryKeyLabel::Title(title) => (NSString::from_str(&title), None),
+            };
+            // SAFETY: The handler is a live block, which UIKit copies.
+            let action = unsafe {
+                UIAction::actionWithTitle_image_identifier_handler(
+                    &title,
+                    image.as_deref(),
+                    None,
+                    block2::RcBlock::as_ptr(&handler),
+                    main_thread,
+                )
+            };
+            let item = UIBarButtonItem::initWithPrimaryAction(
+                UIBarButtonItem::alloc(main_thread),
+                Some(&action),
+            );
+            if let AccessoryKey::Modifiers(modifiers) = key {
+                modifier_items.push((*modifiers, item.clone()));
+            }
+            if !items.is_empty() {
+                items.push(UIBarButtonItem::flexibleSpaceItem(main_thread));
+            }
+            items.push(item);
+        }
+        toolbar.setItems_animated(Some(&NSArray::from_retained_slice(&items)), false);
+        toolbar.sizeToFit();
+        AccessoryBar {
+            toolbar,
+            modifier_items,
+        }
+    }
+
+    fn press_accessory_key(&self, key: &AccessoryKey) {
+        match key {
+            AccessoryKey::Key(name) => {
+                let modifiers = self.take_latched_modifiers();
+                self.press_key(accessory_key_press(name, modifiers));
+            }
+            AccessoryKey::Modifiers(modifiers) => {
+                let mut latch = self.ivars().modifier_latch.get();
+                latch.toggle(*modifiers);
+                self.set_modifier_latch(latch);
+            }
+        }
+    }
+
+    fn take_latched_modifiers(&self) -> Modifiers {
+        let mut latch = self.ivars().modifier_latch.get();
+        let modifiers = latch.take();
+        self.set_modifier_latch(latch);
+        modifiers
+    }
+
+    /// Latches modifiers, and shows which ones are latched on the items of the accessory bar.
+    fn set_modifier_latch(&self, latch: ModifierLatch) {
+        self.ivars().modifier_latch.set(latch);
+        if let Some(bar) = self.ivars().accessory_bar.borrow().as_ref() {
+            for (modifiers, item) in &bar.modifier_items {
+                item.setSelected(latch.contains(*modifiers));
+            }
+        }
+    }
+
+    /// Sends a key press to GPUI, as a hardware keyboard does.
+    fn press_key(&self, keystroke: Keystroke) {
+        self.ivars()
+            .window
+            .with_window(|window| window.press_key(keystroke));
+    }
+
     pub(super) fn refresh_keyboard(&self) {
         if self.ivars().update_pending.replace(true) {
             return;
@@ -708,6 +840,12 @@ impl TextInputView {
     pub(super) fn set_configuration(&self, configuration: &TextInputConfiguration) {
         if *self.ivars().configuration.borrow() == *configuration {
             return;
+        }
+        if self.ivars().configuration.borrow().accessory_keys != configuration.accessory_keys {
+            self.ivars().modifier_latch.set(ModifierLatch::default());
+            let bar = (!configuration.accessory_keys.is_empty())
+                .then(|| self.accessory_bar(&configuration.accessory_keys));
+            *self.ivars().accessory_bar.borrow_mut() = bar;
         }
         *self.ivars().configuration.borrow_mut() = configuration.clone();
         self.ivars().configuration_changed.set(true);
@@ -978,6 +1116,10 @@ pub(super) mod tests {
             autocapitalize: Autocapitalize::Sentences,
             suggestions: true,
             input_action: TextInputAction::Search,
+            accessory_keys: vec![
+                AccessoryKey::Key("escape".into()),
+                AccessoryKey::Modifiers(Modifiers::control()),
+            ],
         });
         assert_eq!(view.autocorrectionType(), UITextAutocorrectionType::Yes);
         assert_eq!(
@@ -986,6 +1128,21 @@ pub(super) mod tests {
         );
         assert_eq!(view.spellCheckingType(), UITextSpellCheckingType::Yes);
         assert_eq!(view.returnKeyType(), UIReturnKeyType::Search);
+
+        // The accessory keys show above the software keyboard, spread over its width, and a
+        // modifier stays latched until the next key.
+        assert!(view.inputAccessoryView().is_some());
+        let control = {
+            let bar = view.ivars().accessory_bar.borrow();
+            let bar = bar.as_ref().expect("the configuration has accessory keys");
+            assert_eq!(bar.toolbar.items().map(|items| items.count()), Some(3));
+            bar.modifier_items[0].1.clone()
+        };
+        view.press_accessory_key(&AccessoryKey::Modifiers(Modifiers::control()));
+        assert!(control.isSelected());
+        view.insertText(&NSString::from_str("c"));
+        assert!(!control.isSelected());
+        assert!(!view.ivars().modifier_latch.get().is_latched());
         view.hide_keyboard();
         view.reconcile_text_input(sel!(reconcileTextInput));
         assert!(!view.canBecomeFirstResponder());

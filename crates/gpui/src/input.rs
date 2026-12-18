@@ -322,9 +322,9 @@ impl<V: EntityInputHandler> InputHandler for ElementInputHandler<V> {
 mod tests {
     use super::*;
     use crate::{
-        AnyWindowHandle, AppContext as _, FocusHandle, InteractiveElement as _, IntoElement,
-        ParentElement as _, Render, Styled as _, TestAppContext, TextInputAction,
-        TextInputStateChange, canvas, div,
+        AccessoryKey, AnyWindowHandle, AppContext as _, FocusHandle, InteractiveElement as _,
+        IntoElement, Modifiers, ParentElement as _, Render, Styled as _, TestAppContext,
+        TextInputAction, TextInputStateChange, canvas, div,
     };
 
     #[gpui::test]
@@ -332,6 +332,10 @@ mod tests {
         let custom = TextInputConfiguration {
             autocorrect: true,
             input_action: TextInputAction::Send,
+            accessory_keys: vec![
+                AccessoryKey::Key("escape".into()),
+                AccessoryKey::Modifiers(Modifiers::control()),
+            ],
             ..Default::default()
         };
         let window = cx.add_window({

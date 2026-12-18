@@ -2851,6 +2851,24 @@ pub struct TextInputConfiguration {
     pub suggestions: bool,
     /// The action advertised on a software keyboard's confirm ("enter") key.
     pub input_action: TextInputAction,
+    /// Keys that a software keyboard shows above its own, for input that needs keys that it
+    /// lacks, such as the escape key and the arrows in a terminal. Empty by default.
+    /// Platforms without a software keyboard, or that cannot show such keys, ignore them.
+    pub accessory_keys: Vec<AccessoryKey>,
+}
+
+/// A key that a software keyboard shows above its own keys, see
+/// [`TextInputConfiguration::accessory_keys`].
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum AccessoryKey {
+    /// A key named as in [`Keystroke::key`], such as `"escape"`, `"tab"` or `"up"`. Pressing
+    /// it sends a press of that key to GPUI, as a hardware keyboard does, with the modifiers
+    /// of the accessory keys that apply.
+    Key(SharedString),
+    /// Modifiers, such as [`Modifiers::control`], that apply to the next key that the user
+    /// presses, among the accessory keys or on the software keyboard. Pressing them again
+    /// before that key releases them.
+    Modifiers(Modifiers),
 }
 
 /// Automatic capitalization applied by software keyboards.

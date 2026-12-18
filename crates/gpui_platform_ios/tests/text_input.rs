@@ -11,6 +11,14 @@ mod text_input;
 mod backward_deletion;
 
 #[cfg(target_os = "ios")]
+#[path = "../src/accessory_keys.rs"]
+#[allow(
+    unused_imports,
+    reason = "without libtest, the unit tests of the module leave only their imports"
+)]
+mod accessory_keys;
+
+#[cfg(target_os = "ios")]
 #[path = "../src/text_input_responder.rs"]
 #[allow(
     unused_imports,
