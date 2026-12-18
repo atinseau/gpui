@@ -6,6 +6,8 @@
 
 #[cfg(any(target_os = "ios", test))]
 mod accessibility;
+#[cfg(any(target_os = "ios", test))]
+mod backward_deletion;
 #[cfg(target_os = "ios")]
 pub mod ios;
 #[cfg(any(target_os = "ios", test))]

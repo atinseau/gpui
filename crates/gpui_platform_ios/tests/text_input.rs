@@ -3,6 +3,14 @@
 mod text_input;
 
 #[cfg(target_os = "ios")]
+#[path = "../src/backward_deletion.rs"]
+#[allow(
+    unused_imports,
+    reason = "without libtest, the unit tests of the module leave only their imports"
+)]
+mod backward_deletion;
+
+#[cfg(target_os = "ios")]
 #[path = "../src/text_input_responder.rs"]
 #[allow(
     unused_imports,
@@ -60,6 +68,8 @@ mod window {
         }
 
         pub(crate) fn receive_key_presses(&self) {}
+
+        pub(crate) fn press_key(&self, _keystroke: gpui::Keystroke) {}
     }
 
     #[derive(Default)]

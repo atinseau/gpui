@@ -19,12 +19,12 @@ use crate::window_geometry::WindowGeometry;
 
 use gpui::{
     AnyWindowHandle, BackGestureEvent, BackGesturePhase, Bounds, Capslock, Corners, DevicePixels,
-    DispatchEventResult, DisplayId, Edges, GpuSpecs, KeyDownEvent, Keystroke, Modifiers, Pixels,
-    PlatformAtlas, PlatformDisplay, PlatformInput, PlatformInputHandler, PlatformWindow, Point,
-    PromptButton, PromptLevel, RequestFrameOptions, Scene, Size, TextInputConfiguration,
-    TextInputStateChange, TouchEvent, TouchId, TouchPhase, WindowAppearance,
-    WindowBackgroundAppearance, WindowBounds, WindowControlArea, WindowInsets, WindowParams,
-    WindowVisibility, px, size,
+    DispatchEventResult, DisplayId, Edges, GpuSpecs, KeyDownEvent, KeyUpEvent, Keystroke,
+    Modifiers, Pixels, PlatformAtlas, PlatformDisplay, PlatformInput, PlatformInputHandler,
+    PlatformWindow, Point, PromptButton, PromptLevel, RequestFrameOptions, Scene, Size,
+    TextInputConfiguration, TextInputStateChange, TouchEvent, TouchId, TouchPhase,
+    WindowAppearance, WindowBackgroundAppearance, WindowBounds, WindowControlArea, WindowInsets,
+    WindowParams, WindowVisibility, px, size,
 };
 use gpui_platform_apple::{
     main_thread_marker,
@@ -1431,6 +1431,21 @@ impl IosWindowState {
                 }
             })
             .detach();
+    }
+
+    /// Presses and releases a key for GPUI, as a hardware keyboard does, for a key of the
+    /// software keyboard that UIKit reports as an edit that the focused text input cannot make.
+    pub(super) fn press_key(&self, keystroke: Keystroke) {
+        for input in [
+            PlatformInput::KeyDown(KeyDownEvent {
+                keystroke: keystroke.clone(),
+                is_held: false,
+                prefer_character_input: false,
+            }),
+            PlatformInput::KeyUp(KeyUpEvent { keystroke }),
+        ] {
+            self.input_callback.with(|callback| callback(input));
+        }
     }
 
     /// Makes the view controller the first responder while the text input is not, so that the

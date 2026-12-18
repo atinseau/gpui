@@ -106,6 +106,7 @@ renames **Unreleased** to the version and date, and starts a new empty
 
 ### Fixed
 
+- gpui_platform_ios: The delete key of the software keyboard reaches GPUI as a press of the backspace key when the focused text input has no text, as a terminal that reads keys rather than edits a document. It used to do nothing there, since UIKit reports it as the deletion of text.
 - gpui_platform_ios: A new window lays out its first frame at the size of the screen that shows its scene, which its drawable has, instead of the size of the main screen. An unfolded iPhone Duo reports its outer screen as the main screen, so until UIKit laid out a new window, its frames showed in the left part of the inner screen only, and the rest stayed black.
 - gpui_platform_ios: `App::window_stack` returns the windows from front to back instead of `None`. A window comes to the front when it opens and when `PlatformWindow::activate` makes it key, and the window in front of the others becomes key when the key window closes.
 - gpui_platform_ios: `WindowInsets::ime` reports how much of the window the software keyboard covers, instead of the height of its frame. iOS reports that frame below the screen while a hardware keyboard is attached, which left an empty band at the bottom of windows, and the window can change size while the keyboard stays, such as when an iPhone Duo unfolds.

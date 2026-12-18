@@ -1,8 +1,9 @@
 use super::events::KeyPhase;
 use super::window::{IosWindowState, WindowReference};
+use crate::backward_deletion::{BackwardDeletion, backward_deletion};
 use crate::text_input_responder::TextInputResponder;
 use gpui::{
-    Autocapitalize, PlatformInputHandler, TextInputAction, TextInputConfiguration,
+    Autocapitalize, Keystroke, PlatformInputHandler, TextInputAction, TextInputConfiguration,
     TextInputStateChange, px,
 };
 use objc2::rc::{Retained, Weak};
@@ -239,20 +240,32 @@ define_class!(
         }
         #[unsafe(method(deleteBackward))]
         fn delete_backward(&self) {
+            let mut press_backspace = false;
             self.edit(|handler| {
                 let Some(selection) = handler.selected_text_range(false) else { return; };
-                let mut range = selection.range;
-                if range.is_empty() {
-                    let start = handler.text_input_editable_range().map_or(0, |range| range.start);
-                    if range.start <= start { return; }
-                    let Some(text) = read_text(handler, start..range.start) else { return; };
-                    let Some(character) = composed_character_range(&text, text.length().saturating_sub(1)) else { return; };
-                    range.start = start + character.start;
-                }
+                let Some(document) = document_range(handler) else { return; };
+                let range = match backward_deletion(document, selection.range) {
+                    BackwardDeletion::Selection(range) => range,
+                    BackwardDeletion::PrecedingCharacter { start, caret } => {
+                        let Some(text) = read_text(handler, start..caret) else { return; };
+                        let Some(character) = composed_character_range(&text, text.length().saturating_sub(1)) else { return; };
+                        start + character.start..caret
+                    }
+                    BackwardDeletion::Key => {
+                        press_backspace = true;
+                        return;
+                    }
+                    BackwardDeletion::Nothing => return,
+                };
                 if allowed_range(handler, &range) {
                     handler.replace_text_in_range(Some(range), "");
                 }
             });
+            // The text input handler is released, so GPUI can dispatch the key to it.
+            if press_backspace {
+                let backspace = Keystroke::parse("backspace").expect("backspace is a key");
+                self.ivars().window.with_window(|window| window.press_key(backspace));
+            }
         }
     }
 
