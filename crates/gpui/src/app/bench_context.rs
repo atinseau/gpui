@@ -17,9 +17,10 @@ use crate::{
     AnyView, AnyWindowHandle, App, AppCell, AppContext, AssetSource, BackgroundExecutor, Bounds,
     Context, Empty, Entity, EntityId, Focusable, ForegroundExecutor, Global, GpuStats,
     GpuStatsUnsupported, Pixels, Platform, PlatformHeadlessRenderer, PlatformTextSystem, Render,
-    Reservation, Size, SvgRenderer, Task, TestPlatform, ThreadedDispatcher, VisualContext, Window,
-    WindowBounds, WindowHandle, WindowOptions,
+    Reservation, Size, SvgRenderer, Task, ThreadedDispatcher, VisualContext, Window, WindowBounds,
+    WindowHandle, WindowOptions,
     app::GpuiBorrow,
+    platform::TestPlatform,
     profiler::{
         self, FrameEvent, FrameTimingCollector,
         journal::{ForegroundEvent, ForegroundJournalCollector, ForegroundJournalEntry},
@@ -58,14 +59,9 @@ pub fn bench_platform(
         cell.get_or_init(|| Arc::new(ThreadedDispatcher::new()))
             .clone()
     });
-    let background_executor = BackgroundExecutor::new(dispatcher.clone());
     let foreground_executor = ForegroundExecutor::new(dispatcher);
-    TestPlatform::with_platform(
-        background_executor,
-        foreground_executor,
-        text_system,
-        headless_renderer_factory,
-    ) as Rc<dyn Platform>
+    TestPlatform::with_platform(foreground_executor, text_system, headless_renderer_factory)
+        as Rc<dyn Platform>
 }
 
 /// Default target frame rate when a benchmark doesn't specify `fps = N`.
@@ -638,7 +634,8 @@ impl<'a, 'measurement> BenchAppContext<'a, 'measurement> {
         bencher: &'a mut criterion::Bencher<'measurement, BenchMeasurement>,
         report: BenchReport,
     ) -> Self {
-        let background_executor = platform.background_executor();
+        let foreground_executor = platform.foreground_executor();
+        let background_executor = foreground_executor.background_executor();
         // Validate up front so misconfiguration fails at construction with a
         // clear message instead of deep inside `run_until_idle`.
         assert!(
@@ -646,7 +643,6 @@ impl<'a, 'measurement> BenchAppContext<'a, 'measurement> {
             "BenchAppContext requires a platform whose executors are backed by a \
              ThreadedDispatcher; construct one with gpui::bench_platform"
         );
-        let foreground_executor = platform.foreground_executor();
         let asset_source = Arc::new(());
         // Benchmark setup must not make accidental network requests. The
         // production `BlockedHttpClient` reports them without enabling a
@@ -699,7 +695,7 @@ impl<'a, 'measurement> BenchAppContext<'a, 'measurement> {
     pub fn set_asset_source(&mut self, asset_source: impl AssetSource) {
         let asset_source: Arc<dyn AssetSource> = Arc::new(asset_source);
         let mut app = self.app.borrow_mut();
-        app.svg_renderer = SvgRenderer::new(asset_source.clone());
+        app.svg_renderer = SvgRenderer::new(asset_source.clone(), app.text_system.clone());
         app.asset_source = asset_source;
     }
 
@@ -1750,6 +1746,12 @@ mod tests {
         );
     }
 
+    fn blank_image(size: crate::Size<crate::DevicePixels>) -> Result<crate::BgraImage> {
+        let width = size.width.0.max(1) as u32;
+        let height = size.height.0.max(1) as u32;
+        crate::BgraImage::from_bgra(width, height, vec![0; width as usize * height as usize * 4])
+    }
+
     struct RecordingRenderer {
         atlas: Arc<dyn crate::PlatformAtlas>,
         next_frame_ms: u64,
@@ -1775,11 +1777,8 @@ mod tests {
             &mut self,
             _scene: &crate::Scene,
             size: crate::Size<crate::DevicePixels>,
-        ) -> Result<image::RgbaImage> {
-            Ok(image::RgbaImage::new(
-                size.width.0.max(1) as u32,
-                size.height.0.max(1) as u32,
-            ))
+        ) -> Result<crate::BgraImage> {
+            blank_image(size)
         }
 
         fn render_scene(
@@ -1945,11 +1944,8 @@ mod tests {
                 &mut self,
                 _scene: &crate::Scene,
                 size: crate::Size<crate::DevicePixels>,
-            ) -> Result<image::RgbaImage> {
-                Ok(image::RgbaImage::new(
-                    size.width.0.max(1) as u32,
-                    size.height.0.max(1) as u32,
-                ))
+            ) -> Result<crate::BgraImage> {
+                blank_image(size)
             }
 
             fn render_scene(
@@ -2007,8 +2003,8 @@ mod tests {
     #[ignore = "bench infrastructure; run by hand with --ignored"]
     fn task_completion_supports_non_send_foreground_output() {
         let dispatcher = Arc::new(ThreadedDispatcher::new());
-        let background_executor = BackgroundExecutor::new(dispatcher.clone());
         let foreground_executor = ForegroundExecutor::new(dispatcher);
+        let background_executor = foreground_executor.background_executor();
         let (sender, receiver) = futures::channel::oneshot::channel();
 
         background_executor

@@ -1,0 +1,1 @@
+gpui_platform_ios: A window shows its navigation bar whenever the app gives it items, also without a vertical bar, where iOS shows it at the top of the window. Window insets then include the navigation bar in the safe area, and `WindowInsets::bar_items` reports its items. Windows without items keep the navigation bar hidden.

@@ -1,0 +1,1 @@
+gpui_platform_ios: A new window lays out its first frame at the size of the screen that shows its scene, which its drawable has, instead of the size of the main screen. An unfolded iPhone Duo reports its outer screen as the main screen, so until UIKit laid out a new window, its frames showed in the left part of the inner screen only, and the rest stayed black.

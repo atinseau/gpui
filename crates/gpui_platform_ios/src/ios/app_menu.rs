@@ -6,7 +6,7 @@
 //! the availability of each action is current, as it is when a macOS menu opens.
 
 use super::platform::IosPlatformState;
-use gpui::{Action, OwnedMenu, OwnedMenuItem};
+use gpui::{Action, Menu, MenuItem};
 use objc2::{MainThreadMarker, rc::Retained};
 use objc2_foundation::{NSArray, NSString};
 use objc2_ui_kit::{
@@ -43,7 +43,7 @@ fn menu_elements(
     main_thread: MainThreadMarker,
 ) -> Retained<NSArray<UIMenuElement>> {
     platform.will_open_menu.with(|callback| callback());
-    let menus = platform.menus.borrow().clone().unwrap_or_default();
+    let menus = platform.menus.borrow().clone();
     let elements: Vec<_> = menus
         .iter()
         .filter(|menu| !menu.disabled)
@@ -54,21 +54,21 @@ fn menu_elements(
 
 fn submenu(
     platform: &Rc<IosPlatformState>,
-    menu: &OwnedMenu,
+    menu: &Menu,
     main_thread: MainThreadMarker,
 ) -> Retained<UIMenu> {
     // UIKit has no separator item. It separates the inline menus that a menu contains.
     let mut groups: Vec<Vec<Retained<UIMenuElement>>> = vec![Vec::new()];
     for item in &menu.items {
         match item {
-            OwnedMenuItem::Separator => groups.push(Vec::new()),
-            OwnedMenuItem::Submenu(menu) if !menu.disabled => {
+            MenuItem::Separator => groups.push(Vec::new()),
+            MenuItem::Submenu(menu) if !menu.disabled => {
                 let submenu = submenu(platform, menu, main_thread);
                 if let Some(group) = groups.last_mut() {
                     group.push(Retained::into_super(submenu));
                 }
             }
-            OwnedMenuItem::Action {
+            MenuItem::Action {
                 name,
                 action,
                 checked,
@@ -87,7 +87,7 @@ fn submenu(
                     group.push(Retained::into_super(action));
                 }
             }
-            OwnedMenuItem::Submenu(_) | OwnedMenuItem::SystemMenu(_) => {}
+            MenuItem::Submenu(_) | MenuItem::SystemMenu(_) => {}
         }
     }
     let children: Vec<Retained<UIMenuElement>> = groups

@@ -1,0 +1,1 @@
+gpui_platform_ios: `App::set_window_appearance` forces the light or dark style of UIKit on every window, so that native controls such as the items of the navigation bar match the app's theme. `None` follows the system again.

@@ -1,0 +1,1 @@
+gpui: On touch screens, a long press on an element with `on_drag` that then moves drags it, and lifting the finger drops it on the element under it, like a mouse with its button held. The long press keeps reporting its moves even when no element claims it, and a long press that drags nothing lifts without a click.

@@ -38,7 +38,7 @@ accesskit.workspace = true
 accesskit_consumer.workspace = true
 
 [features]
-runtime_shaders = ["gpui_platform_apple/runtime_shaders"]
+runtime_shaders = ["gpui_renderer_metal/runtime_shaders"]
 
 
 [target.'cfg(target_os = "ios")'.dev-dependencies]
@@ -54,6 +54,7 @@ block2.workspace = true
 futures.workspace = true
 gpui.workspace = true
 gpui_platform_apple = { workspace = true, features = ["font-kit"] }
+gpui_renderer_metal.workspace = true
 log.workspace = true
 objc2.workspace = true
 objc2-foundation = { workspace = true, features = ["NSThread", "NSOperation", "NSUserActivity", "block2"] }
@@ -79,7 +80,7 @@ objc2-ui-kit = { workspace = true, features = [
     "UIPress",
     "UIPressesEvent",
 ] }
-objc2-quartz-core = { workspace = true, features = ["CADisplayLink", "CAFrameRateRange"] }
+objc2-quartz-core = { workspace = true, features = ["CADisplayLink", "CAFrameRateRange", "CAMetalLayer"] }
 objc2-core-foundation = { workspace = true, default-features = true }
 parking_lot.workspace = true
 raw-window-handle.workspace = true

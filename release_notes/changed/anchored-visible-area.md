@@ -1,0 +1,1 @@
+gpui: `anchored` elements, such as menus and popovers, fit within `Window::fully_visible_bounds` instead of the whole window, so they stay clear of the safe area and of the software keyboard on iOS and of the parts of a web page that the visual viewport leaves out. Desktop windows have neither, so their anchored elements do not move.

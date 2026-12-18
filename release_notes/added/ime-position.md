@@ -1,0 +1,1 @@
+gpui_platform_ios: `PlatformWindow::update_ime_position` moves the text input view to the caret or the text being composed, as the other platforms place their input method there. UIKit then shows what follows the typed text, such as the dictation and input mode indicators, at the caret. The text input view lets touches through to the content under it.

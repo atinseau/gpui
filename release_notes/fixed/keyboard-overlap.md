@@ -1,0 +1,1 @@
+gpui_platform_ios: `WindowInsets::ime` reports how much of the window the software keyboard covers, instead of the height of its frame. iOS reports that frame below the screen while a hardware keyboard is attached, which left an empty band at the bottom of windows, and the window can change size while the keyboard stays, such as when an iPhone Duo unfolds.

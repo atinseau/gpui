@@ -1,0 +1,1 @@
+gpui_platform_ios: The keys of a hardware keyboard reach GPUI as `KeyDown`, `KeyUp` and `ModifiersChanged` events, so key bindings run. While a text input has the focus, a key that no binding handles goes on to UIKit, which types its text, and every key goes to UIKit while the input composes text. Without a focused text input, the view controller of the window takes the keys.

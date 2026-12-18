@@ -1,0 +1,1 @@
+gpui: `WindowInsets` has a new `bar_items: Vec<Bounds<Pixels>>` field, the bounds of the items that system bars show over the safe area on behalf of the app, which content placed in the safe area should stay clear of. Code that builds `WindowInsets` should set it, or end the struct expression with `..Default::default()`.

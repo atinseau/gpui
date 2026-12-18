@@ -1,0 +1,1 @@
+gpui_platform_ios: `App::window_stack` returns the windows from front to back instead of `None`. A window comes to the front when it opens and when `PlatformWindow::activate` makes it key, and the window in front of the others becomes key when the key window closes.

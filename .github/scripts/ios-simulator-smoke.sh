@@ -68,27 +68,6 @@ bundle_id="$(/usr/libexec/PlistBuddy -c 'Print :CFBundleIdentifier' "$app/Info.p
 app_executable="$(/usr/libexec/PlistBuddy -c 'Print :CFBundleExecutable' "$app/Info.plist")"
 export IPHONEOS_DEPLOYMENT_TARGET
 IPHONEOS_DEPLOYMENT_TARGET="$(/usr/libexec/PlistBuddy -c 'Print :MinimumOSVersion' "$app/Info.plist")"
-cargo test --locked -p gpui_platform_ios --test text_input --test window --target "$target" --no-run \
-    --message-format=json-render-diagnostics > "$scratch/cargo.json"
-python3 - "$scratch/cargo.json" > "$scratch/harnesses" <<'PY'
-import json
-import os
-import sys
-
-names = ["text_input", "window"]
-with open(sys.argv[1]) as source:
-    events = [
-        event for event in map(json.loads, source)
-        if event.get("reason") == "compiler-artifact" and event.get("executable")
-        and event["target"]["kind"] == ["test"]
-    ]
-for name in names:
-    executables = [event["executable"] for event in events if event["target"]["name"] == name]
-    if len(executables) != 1 or not os.path.isfile(executables[0]):
-        sys.exit(f"Expected one {name} test executable in Cargo's build output")
-    print(os.path.abspath(executables[0]))
-PY
-{ read -r text_input_harness; read -r window_harness; } < "$scratch/harnesses"
 
 device="$(xcrun simctl create "${scratch##*/}" "$device_type" "$runtime")"
 xcrun simctl boot "$device"
@@ -110,7 +89,8 @@ ps -ww -p "$pid" -o stat= -o comm= | awk -v executable="$app_executable" '
 '
 xcrun simctl io "$device" screenshot "$diagnostics/example.png" || echo 'Could not capture screenshot' >&2
 
-xcrun simctl spawn "$device" "$text_input_harness" | tee "$diagnostics/text-input.log"
-grep -Fxq 'UIKit text input native protocol smoke test passed' "$diagnostics/text-input.log"
-xcrun simctl spawn "$device" "$window_harness" | tee "$diagnostics/window.log"
-grep -Fxq 'UIKit window stack test passed' "$diagnostics/window.log"
+export CARGO_TARGET_AARCH64_APPLE_IOS_SIM_RUNNER="xcrun simctl spawn $device"
+cargo test --locked -p gpui_platform_ios --target "$target" --lib --test text_input --test window \
+    --no-fail-fast | tee "$diagnostics/tests.log"
+grep -Fxq 'UIKit text input native protocol smoke test passed' "$diagnostics/tests.log"
+grep -Fxq 'UIKit window stack test passed' "$diagnostics/tests.log"

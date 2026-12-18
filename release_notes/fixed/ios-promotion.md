@@ -1,0 +1,1 @@
+gpui_platform_ios: Windows draw at the full refresh rate of ProMotion displays, up to 120 Hz, in apps that declare `CADisableMinimumFrameDurationOnPhone`. The display link used to stay at 60 Hz on iPhone.

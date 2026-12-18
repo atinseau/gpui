@@ -1,0 +1,1 @@
+gpui: `Modifiers::secondary`, `Modifiers::secondary_key` and the `secondary-` keystroke alias use Command on iOS, as on macOS, since keyboards for iOS have the Apple layout. `OperatingSystem::is_apple` and `PlatformInfo::is_apple` tell whether a system is macOS or iOS.

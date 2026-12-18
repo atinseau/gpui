@@ -1,0 +1,1 @@
+gpui: Tooltips no longer show on hover while the last input came from a touch screen, as hover styles already did, so a finger that drags something leaves no tooltip where it lifts. A long press still shows tooltips.

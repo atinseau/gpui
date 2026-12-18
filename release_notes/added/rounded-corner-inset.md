@@ -1,0 +1,1 @@
+gpui: `WindowInsets::rounded_corner_inset` tells how far from the side edge of a window a horizontal line at a given distance from the top or bottom edge enters the visible area, given the rounded corner of the display that it passes, so that rows of controls can stay clear of the corners.

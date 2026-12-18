@@ -77,9 +77,9 @@ pub(crate) fn text_scripts() -> SceneSpec {
          Chinese, Japanese and Korean glyphs share a baseline with Latin text. Below, a \
          Chinese paragraph wraps between any two characters, and an Arabic paragraph wraps at \
          spaces with its lines in reading order: the first line holds the paragraph's first \
-         words, هذا نص, at its right end. The last row holds characters no bundled \
-         font covers (Linear B and runic), which must show as crossed boxes, never in a font \
-         from the machine.",
+         words, هذا نص, at its right end. The last row holds Private Use Area \
+         characters, which no bundled font covers, so they must show as crossed boxes, never \
+         in a font from the machine.",
         size(px(760.), px(620.)),
         |palette, _, cx| {
             let palette = *palette;
@@ -108,7 +108,7 @@ pub(crate) fn text_scripts() -> SceneSpec {
                     "not covered",
                     div()
                         .text_size(px(20.))
-                        .child("Linear B \u{10000}\u{10001}, runic \u{16A0}\u{16A1}"),
+                        .child("private use \u{E000}\u{E001}, \u{F0000}\u{F0001}"),
                 );
                 scene_root(&palette, "text_scripts")
                     .gap_2()

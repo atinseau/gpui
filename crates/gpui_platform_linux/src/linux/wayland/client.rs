@@ -1042,7 +1042,7 @@ impl WaylandConnection {
             calloop::ping::make_ping().context("failed to create Wayland frame ping")?;
         let seat = seat.context("Wayland compositor does not provide wl_seat")?;
         let foreground_executor = common.borrow().foreground_executor.clone();
-        let background_executor = common.borrow().background_executor.clone();
+        let background_executor = foreground_executor.background_executor();
         let globals = Globals::new(
             globals,
             foreground_executor,
@@ -1196,6 +1196,21 @@ impl WaylandConnection {
                         if let Some(client) = client.0.upgrade() {
                             let mut client = client.borrow_mut();
                             client.cursor.set_size(size);
+                        }
+                    }
+                    XDPEvent::TextRenderingMode(mode) => {
+                        if let Some(client) = client.0.upgrade() {
+                            let client = client.borrow();
+                            if client
+                                .common
+                                .borrow()
+                                .text_system
+                                .set_system_rendering_mode(mode)
+                            {
+                                for window in client.windows.values() {
+                                    window.request_redraw();
+                                }
+                            }
                         }
                     }
                     XDPEvent::TextScaleFactor(scale) => {
@@ -1412,7 +1427,11 @@ impl WaylandConnection {
             token.set_surface(&context.requesting_surface);
             token.commit();
         } else {
-            let executor = state.common.borrow().background_executor.clone();
+            let executor = state
+                .common
+                .borrow()
+                .foreground_executor
+                .background_executor();
             open_uri_internal(executor, uri, None, state.graphical_environment.clone());
         }
     }
@@ -1429,7 +1448,11 @@ impl WaylandConnection {
             token.set_surface(&context.requesting_surface);
             token.commit();
         } else {
-            let executor = state.common.borrow().background_executor.clone();
+            let executor = state
+                .common
+                .borrow()
+                .foreground_executor
+                .background_executor();
             reveal_path_internal(executor, path, None, state.graphical_environment.clone());
         }
     }
@@ -1485,12 +1508,22 @@ impl WaylandConnection {
         }
     }
 
-    pub(crate) fn read_from_primary(&self) -> Option<gpui::ClipboardItem> {
-        self.0.borrow_mut().clipboard.read_primary()
+    pub(crate) fn invalidate_clipboard_reads(&self) {
+        self.0.borrow_mut().clipboard.invalidate_reads();
     }
 
-    pub(crate) fn read_from_clipboard(&self) -> Option<gpui::ClipboardItem> {
-        self.0.borrow_mut().clipboard.read()
+    pub(crate) fn read_from_primary(
+        &self,
+        preferences: &gpui::ClipboardImagePreferences,
+    ) -> Option<gpui::ClipboardItem> {
+        self.0.borrow_mut().clipboard.read_primary(preferences)
+    }
+
+    pub(crate) fn read_from_clipboard(
+        &self,
+        preferences: &gpui::ClipboardImagePreferences,
+    ) -> Option<gpui::ClipboardItem> {
+        self.0.borrow_mut().clipboard.read(preferences)
     }
 
     pub(crate) fn active_window(&self) -> Option<AnyWindowHandle> {
@@ -1921,7 +1954,11 @@ impl Dispatch<xdg_activation_token_v1::XdgActivationTokenV1, PendingActivation>
         let mut state = client.borrow_mut();
 
         if let xdg_activation_token_v1::Event::Done { token } = event {
-            let executor = state.common.borrow().background_executor.clone();
+            let executor = state
+                .common
+                .borrow()
+                .foreground_executor
+                .background_executor();
             let environment = state.graphical_environment.clone();
             match pending_activation {
                 PendingActivation::Uri(uri) => {
@@ -2055,11 +2092,6 @@ impl Dispatch<wl_keyboard::WlKeyboard, ()> for WaylandClientStatePtr {
             wl_keyboard::Event::Enter { surface, .. } => {
                 state.keyboard_focused_window = get_window(&mut state, &surface.id());
                 state.enter_token = Some(());
-
-                if let Some(window) = state.keyboard_focused_window.clone() {
-                    drop(state);
-                    window.set_focused(true);
-                }
             }
             wl_keyboard::Event::Leave { surface, .. } => {
                 let keyboard_focused_window = get_window(&mut state, &surface.id());
@@ -2103,6 +2135,9 @@ impl Dispatch<wl_keyboard::WlKeyboard, ()> for WaylandClientStatePtr {
                 drop(state);
 
                 if let Some(focused_window) = focused_window {
+                    // wl_keyboard.enter is followed by a modifiers snapshot. Activate with
+                    // that state so already-held modifiers aren't mistaken for new presses.
+                    focused_window.set_focused(true);
                     focused_window.handle_input(input);
                 }
 
@@ -2946,7 +2981,12 @@ impl Dispatch<wl_data_device::WlDataDevice, ()> for WaylandClientStatePtr {
                     let fd = pipe.read;
                     drop(pipe.write);
 
-                    let read_task = state.common.borrow().background_executor.spawn(async {
+                    let executor = state
+                        .common
+                        .borrow()
+                        .foreground_executor
+                        .background_executor();
+                    let read_task = executor.spawn(async {
                         let buffer = read_fd_with_timeout(fd, PIPE_READ_TIMEOUT)?;
                         let text = String::from_utf8(buffer)?;
                         anyhow::Ok(text)

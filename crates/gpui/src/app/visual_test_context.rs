@@ -6,7 +6,6 @@ use crate::{
     Window, WindowBounds, WindowHandle, WindowOptions, app::GpuiMode,
 };
 use anyhow::anyhow;
-use image::RgbaImage;
 use std::{future::Future, rc::Rc, sync::Arc, time::Duration};
 
 /// A test context that uses real macOS rendering instead of mocked rendering.
@@ -67,8 +66,8 @@ impl VisualTestAppContext {
 
         // Get the dispatcher and executors from the platform
         let dispatcher = platform.dispatcher().clone();
-        let background_executor = platform.background_executor();
         let foreground_executor = platform.foreground_executor();
+        let background_executor = foreground_executor.background_executor();
 
         let text_system = Arc::new(TextSystem::new(platform.text_system()));
 
@@ -379,7 +378,7 @@ impl VisualTestAppContext {
     /// This renders the scene to a Metal texture and reads the pixels directly,
     /// which does not require the window to be visible on screen.
     #[cfg(any(test, feature = "test-support"))]
-    pub fn capture_screenshot(&mut self, window: AnyWindowHandle) -> Result<RgbaImage> {
+    pub fn capture_screenshot(&mut self, window: AnyWindowHandle) -> Result<crate::BgraImage> {
         self.update_window(window, |_, window, _cx| window.render_to_image())?
     }
 

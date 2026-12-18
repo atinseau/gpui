@@ -1,0 +1,1 @@
+gpui_platform_ios: VoiceOver reads the controls inside an element, such as the close button of a tab, as elements of their own that follow it, and their labels no longer join the text of that element. Disabled buttons, which have no action, read as dimmed buttons. The accessibility tree JSON of `Window::debug_a11y_tree_json` reports disabled nodes.

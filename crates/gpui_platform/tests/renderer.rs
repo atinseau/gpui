@@ -8,9 +8,9 @@ use std::borrow::Cow;
 use anyhow::{Context as _, Result};
 use gpui::{
     AtlasKey, AtlasTile, BorderStyle, Bounds, ColorSpace, ContentMask, Corners, DevicePixels,
-    Edges, Hsla, ImageId, PlatformAtlas, PlatformHeadlessRenderer, Point, PolychromeSprite, Quad,
-    RenderImageParams, RenderSvgParams, ScaledPixels, Scene, SharedString, Size, linear_color_stop,
-    linear_gradient,
+    Edges, Hsla, ImageId, MonochromeSprite, PlatformAtlas, PlatformHeadlessRenderer, Point,
+    PolychromeSprite, Quad, RenderImageParams, RenderSvgParams, ScaledPixels, Scene, SharedString,
+    Size, TransformationMatrix, linear_color_stop, linear_gradient,
 };
 
 /// Channels may differ by this much from the expected value, so the assertions hold across
@@ -61,7 +61,7 @@ fn gradient_midpoint(
         height: DevicePixels(height),
     };
     let image = renderer.render_scene_to_image(&scene, size)?;
-    Ok(image.get_pixel(width as u32 / 2, height as u32 / 2).0)
+    Ok(rgba_pixel(&image, width as usize / 2, height as usize / 2))
 }
 
 #[track_caller]
@@ -112,7 +112,7 @@ fn quads_draw_with_distinct_colors() -> Result<()> {
     scene.finish();
 
     let image = renderer.render_scene_to_image(&scene, device_size(64, 32))?;
-    assert_eq!(image.dimensions(), (64, 32));
+    assert_eq!(image.size(), device_size(64, 32));
     assert_pixel(&image, 8, 16, RED);
     assert_pixel(&image, 24, 16, RED);
     assert_pixel(&image, 40, 16, BLUE);
@@ -129,19 +129,19 @@ fn images_have_each_requested_size() -> Result<()> {
 
     // 13 px rows are 52 bytes, so readback must strip any row padding the GPU adds.
     let image = renderer.render_scene_to_image(&scene, device_size(13, 7))?;
-    assert_eq!(image.dimensions(), (13, 7));
+    assert_eq!(image.size(), device_size(13, 7));
     assert_pixel(&image, 0, 0, BLACK);
     assert_pixel(&image, 3, 3, RED);
     assert_pixel(&image, 12, 6, BLACK);
 
     let image = renderer.render_scene_to_image(&scene, device_size(17, 9))?;
-    assert_eq!(image.dimensions(), (17, 9));
+    assert_eq!(image.size(), device_size(17, 9));
     assert_pixel(&image, 3, 3, RED);
     assert_pixel(&image, 16, 8, BLACK);
 
     let image = renderer.render_scene_to_image(&Scene::default(), device_size(13, 7))?;
-    assert_eq!(image.dimensions(), (13, 7));
-    assert!(image.pixels().all(|pixel| pixel.0 == BLACK));
+    assert_eq!(image.size(), device_size(13, 7));
+    assert!(image.pixels().iter().all(|pixel| *pixel == BLACK));
     Ok(())
 }
 
@@ -171,8 +171,8 @@ fn invalid_sizes_are_rejected() -> Result<()> {
 
     let image = renderer.render_scene_to_image(&Scene::default(), device_size(4, 4))?;
     assert_eq!(
-        image.dimensions(),
-        (4, 4),
+        image.size(),
+        device_size(4, 4),
         "a rejected size leaves the renderer usable"
     );
     Ok(())
@@ -192,6 +192,46 @@ fn images_sample_only_inside_their_tile() -> Result<()> {
     for along in [0, 32, 63] {
         for (x, y) in [(along, 0), (along, 63), (0, along), (63, along)] {
             assert_pixel(&image, x, y, RED);
+        }
+    }
+    Ok(())
+}
+
+/// A monochrome sprite, such as an SVG icon, drawn bigger than its tile shows only its own
+/// coverage up to its edges, where filtering could otherwise blend in the coverage of the
+/// sprite next to it in the atlas.
+#[test]
+fn monochrome_sprites_sample_only_inside_their_tile() -> Result<()> {
+    let mut renderer = headless_renderer()?;
+    let atlas = renderer.sprite_atlas();
+    let blank = insert_svg(&*atlas, "blank", device_size(2, 2), &[0; 4])?;
+    let solid = insert_svg(&*atlas, "solid", device_size(2, 2), &[255; 4])?;
+    assert_eq!(blank.texture_id, solid.texture_id);
+
+    let mut scene = Scene::default();
+    scene.insert_primitive(solid_quad(0., 0., 128., 64., gpui::black()));
+    for (tile, x) in [(blank, 0.), (solid, 64.)] {
+        let bounds = Bounds {
+            origin: Point::new(ScaledPixels(x), ScaledPixels(0.)),
+            size: Size::new(ScaledPixels(64.), ScaledPixels(64.)),
+        };
+        scene.insert_primitive(MonochromeSprite {
+            order: 1,
+            animation: Default::default(),
+            tile,
+            bounds,
+            content_mask: ContentMask { bounds },
+            color: gpui::red(),
+            transformation: TransformationMatrix::unit(),
+        });
+    }
+    scene.finish();
+
+    let image = renderer.render_scene_to_image(&scene, device_size(128, 64))?;
+    for along in [0, 32, 63] {
+        for (x, y) in [(along, 0), (along, 63), (0, along), (63, along)] {
+            assert_pixel(&image, x, y, BLACK);
+            assert_pixel(&image, x + 64, y, RED);
         }
     }
     Ok(())
@@ -391,6 +431,22 @@ fn insert_image(
         .context("the image wasn't added to the atlas")
 }
 
+/// Adds a monochrome tile of one coverage byte per pixel, as an SVG icon would be.
+fn insert_svg(
+    atlas: &dyn PlatformAtlas,
+    path: &'static str,
+    size: Size<DevicePixels>,
+    coverage: &[u8],
+) -> Result<AtlasTile> {
+    let key = AtlasKey::Svg(RenderSvgParams {
+        path: SharedString::from(path),
+        size,
+    });
+    atlas
+        .get_or_insert_with(key, &mut || Ok(Some((size, Cow::Borrowed(coverage)))))?
+        .context("the SVG wasn't added to the atlas")
+}
+
 fn insert_blank_image(
     atlas: &dyn PlatformAtlas,
     id: usize,
@@ -400,9 +456,14 @@ fn insert_blank_image(
     insert_image(atlas, id, size, &bytes)
 }
 
+fn rgba_pixel(image: &gpui::BgraImage, x: usize, y: usize) -> [u8; 4] {
+    let [blue, green, red, alpha] = image.pixels()[y * usize::from(image.size().width) + x];
+    [red, green, blue, alpha]
+}
+
 #[track_caller]
-fn assert_pixel(image: &image::RgbaImage, x: u32, y: u32, expected: [u8; 4]) {
-    let actual = image.get_pixel(x, y).0;
+fn assert_pixel(image: &gpui::BgraImage, x: usize, y: usize, expected: [u8; 4]) {
+    let actual = rgba_pixel(image, x, y);
     assert!(
         colors_match(actual, expected),
         "pixel ({x}, {y}) was {actual:?}, expected {expected:?}"

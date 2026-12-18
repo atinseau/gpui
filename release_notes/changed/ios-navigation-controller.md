@@ -1,0 +1,1 @@
+gpui_platform_ios: A `UINavigationController` hosts the view controller of each window. Its navigation bar shows only in the vertical bar of iOS 27.1 and later, and stays hidden elsewhere. Window insets come from the safe area of the `UIWindow`, which leaves out the navigation bar.

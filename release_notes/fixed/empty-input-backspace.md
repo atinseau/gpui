@@ -1,0 +1,1 @@
+gpui_platform_ios: The delete key of the software keyboard reaches GPUI as a press of the backspace key when the focused text input has no text, as a terminal that reads keys rather than edits a document. It used to do nothing there, since UIKit reports it as the deletion of text.
