@@ -131,16 +131,69 @@ pub(super) struct TextInputIvars {
     content_changed: Cell<bool>,
     native_edit: Cell<bool>,
     /// The bar of the accessory keys of the configuration, above the software keyboard.
-    accessory_bar: RefCell<Option<AccessoryBar>>,
+    accessory_bar: RefCell<Option<Retained<AccessoryBar>>>,
     modifier_latch: Cell<ModifierLatch>,
 }
 
-/// The toolbar that shows the accessory keys, and its items for modifiers, which show whether
-/// they are latched.
-struct AccessoryBar {
-    toolbar: Retained<UIToolbar>,
-    modifier_items: Vec<(Modifiers, Retained<UIBarButtonItem>)>,
+const MIN_ACCESSORY_KEY_SIZE: f64 = 44.;
+
+struct AccessoryBarIvars {
+    buttons: Vec<Retained<UIButton>>,
+    modifier_items: Vec<(Modifiers, Retained<UIButton>)>,
+    first_arrow: usize,
 }
+
+define_class!(
+    #[unsafe(super = UIView)]
+    #[thread_kind = MainThreadOnly]
+    #[name = "GPUIAccessoryBar"]
+    #[ivars = AccessoryBarIvars]
+    struct AccessoryBar;
+
+    unsafe impl NSObjectProtocol for AccessoryBar {}
+
+    impl AccessoryBar {
+        #[unsafe(method(layoutSubviews))]
+        fn layout_subviews(&self) {
+            // SAFETY: This override calls UIView's implementation on the same view.
+            unsafe { let _: () = msg_send![super(self), layoutSubviews]; }
+            let bounds = self.bounds();
+            // The Duo's vertical bar ends above the keyboard. Its safe area would
+            // shift the keys away from the edge even though the keyboard spans it.
+            let width = bounds.size.width;
+            let buttons = &self.ivars().buttons;
+            let count = buttons.len() as f64;
+            let first_arrow = self.ivars().first_arrow;
+            let grouped = first_arrow > 0 && first_arrow < buttons.len();
+
+            // Reserve two side margins and a double-width gap between the groups.
+            // Give up that spacing before shrinking the hit targets.
+            let preferred_margin = 10.;
+            let key_width = ((width - 4. * preferred_margin) / count)
+                .clamp(MIN_ACCESSORY_KEY_SIZE, 48.)
+                .min(width / count)
+                .floor();
+            let spare = width - key_width * count;
+            let margin = if grouped {
+                // Keep both groups within thumb reach on wide keyboards.
+                (spare / 4.).min(width / 12.).floor()
+            } else {
+                (spare / 2.).floor()
+            };
+            let mut x = margin;
+            for (index, button) in buttons.iter().enumerate() {
+                if grouped && index == first_arrow {
+                    x = width - margin - key_width * (buttons.len() - index) as f64;
+                }
+                button.setFrame(CGRect::new(
+                    CGPoint::new(x, 0.),
+                    CGSize::new(key_width, bounds.size.height),
+                ));
+                x += key_width;
+            }
+        }
+    }
+);
 
 define_class!(
     #[unsafe(super = UIView)]
@@ -158,7 +211,7 @@ define_class!(
                 .accessory_bar
                 .borrow()
                 .as_ref()
-                .map(|bar| Retained::into_super(bar.toolbar.clone()))
+                .map(|bar| Retained::into_super(bar.clone()))
         }
 
         #[unsafe(method(canBecomeFirstResponder))]
@@ -731,18 +784,38 @@ impl TextInputView {
         }
     }
 
-    /// A toolbar with an item for each of `keys`, spread over its width, which UIKit shows above
-    /// the software keyboard.
-    fn accessory_bar(&self, keys: &[AccessoryKey]) -> AccessoryBar {
+    fn accessory_bar(&self, keys: &[AccessoryKey]) -> Retained<AccessoryBar> {
         let main_thread = self.mtm();
-        let toolbar = UIToolbar::initWithFrame(
-            UIToolbar::alloc(main_thread),
-            CGRect::new(CGPoint::ZERO, CGSize::new(320., 44.)),
-        );
-        toolbar.setAutoresizingMask(UIViewAutoresizing::FlexibleWidth);
-        let mut items = Vec::new();
+        let mut buttons = Vec::with_capacity(keys.len());
         let mut modifier_items = Vec::new();
-        for key in keys {
+        let mut first_arrow = 0;
+        let configuration = UIButtonConfiguration::grayButtonConfiguration(main_thread);
+        configuration.setButtonSize(UIButtonConfigurationSize::Mini);
+        configuration.setCornerStyle(UIButtonConfigurationCornerStyle::Fixed);
+        configuration.setBaseForegroundColor(Some(&UIColor::labelColor()));
+        configuration.setContentInsets(NSDirectionalEdgeInsets {
+            top: 0.,
+            leading: 0.,
+            bottom: 0.,
+            trailing: 0.,
+        });
+        let symbols = UIImageSymbolConfiguration::configurationWithPointSize_weight(
+            12.,
+            UIImageSymbolWeight::Medium,
+        );
+        configuration.setPreferredSymbolConfigurationForImage(Some(&symbols));
+
+        // Inset the keycaps, leaving the full height of the bar available for taps.
+        let background = configuration.background();
+        background.setCornerRadius(8.);
+        background.setBackgroundInsets(NSDirectionalEdgeInsets {
+            top: 7.,
+            leading: 3.,
+            bottom: 7.,
+            trailing: 3.,
+        });
+        configuration.setBackground(&background);
+        for (index, key) in keys.iter().enumerate() {
             let view = Weak::from_retained(&self.retain());
             let pressed = key.clone();
             let handler = block2::RcBlock::new(move |_: std::ptr::NonNull<UIAction>| {
@@ -755,7 +828,11 @@ impl TextInputView {
                     NSString::new(),
                     UIImage::systemImageNamed(&NSString::from_str(symbol)),
                 ),
-                AccessoryKeyLabel::Title(title) => (NSString::from_str(&title), None),
+                AccessoryKeyLabel::Title(title) => {
+                    // Only the trailing run of arrows moves to the other edge.
+                    first_arrow = index + 1;
+                    (NSString::from_str(&title), None)
+                }
             };
             // SAFETY: The handler is a live block, which UIKit copies.
             let action = unsafe {
@@ -767,24 +844,33 @@ impl TextInputView {
                     main_thread,
                 )
             };
-            let item = UIBarButtonItem::initWithPrimaryAction(
-                UIBarButtonItem::alloc(main_thread),
-                Some(&action),
-            );
+            let button =
+                UIButton::buttonWithConfiguration_primaryAction(&configuration, Some(&action));
             if let AccessoryKey::Modifiers(modifiers) = key {
-                modifier_items.push((*modifiers, item.clone()));
+                modifier_items.push((*modifiers, button.clone()));
             }
-            if !items.is_empty() {
-                items.push(UIBarButtonItem::flexibleSpaceItem(main_thread));
-            }
-            items.push(item);
+            buttons.push(button);
         }
-        toolbar.setItems_animated(Some(&NSArray::from_retained_slice(&items)), false);
-        toolbar.sizeToFit();
-        AccessoryBar {
-            toolbar,
+
+        let bar = AccessoryBar::alloc(main_thread).set_ivars(AccessoryBarIvars {
+            buttons,
             modifier_items,
+            first_arrow,
+        });
+        let frame = CGRect::new(
+            CGPoint::ZERO,
+            CGSize::new(
+                keys.len() as f64 * MIN_ACCESSORY_KEY_SIZE,
+                MIN_ACCESSORY_KEY_SIZE,
+            ),
+        );
+        // SAFETY: AccessoryBar inherits UIView's designated initializer and its ivars are set.
+        let bar: Retained<AccessoryBar> = unsafe { msg_send![super(bar), initWithFrame: frame] };
+        bar.setAutoresizingMask(UIViewAutoresizing::FlexibleWidth);
+        for button in &bar.ivars().buttons {
+            bar.addSubview(button);
         }
+        bar
     }
 
     fn press_accessory_key(&self, key: &AccessoryKey) {
@@ -812,7 +898,7 @@ impl TextInputView {
     fn set_modifier_latch(&self, latch: ModifierLatch) {
         self.ivars().modifier_latch.set(latch);
         if let Some(bar) = self.ivars().accessory_bar.borrow().as_ref() {
-            for (modifiers, item) in &bar.modifier_items {
+            for (modifiers, item) in &bar.ivars().modifier_items {
                 item.setSelected(latch.contains(*modifiers));
             }
         }
@@ -1008,11 +1094,66 @@ pub(super) mod tests {
         }
     );
 
+    fn accessory_keys_reflow_with_the_keyboard(main_thread: MainThreadMarker) {
+        let view = TextInputView::new(CGRect::ZERO, main_thread);
+        view.set_configuration(&TextInputConfiguration {
+            accessory_keys: vec![
+                AccessoryKey::Key("escape".into()),
+                AccessoryKey::Modifiers(Modifiers::control()),
+                AccessoryKey::Key("tab".into()),
+                AccessoryKey::Key("left".into()),
+                AccessoryKey::Key("up".into()),
+                AccessoryKey::Key("down".into()),
+                AccessoryKey::Key("right".into()),
+            ],
+            ..Default::default()
+        });
+        let bar = view.inputAccessoryView().expect("keyboard accessory");
+        for width in [951., 320., 390., 466., 669.] {
+            bar.setFrame(CGRect::new(CGPoint::ZERO, CGSize::new(width, 44.)));
+            bar.layoutIfNeeded();
+            let keys: Vec<_> = bar
+                .subviews()
+                .iter()
+                .filter_map(|view| view.downcast::<UIButton>().ok())
+                .collect();
+            assert_eq!(keys.len(), 7);
+            let start = keys.first().expect("leading key").frame().origin.x;
+            let mut end = 0.;
+            for (index, key) in keys.iter().enumerate() {
+                let frame = key.frame();
+                assert!((44.0..=48.0).contains(&frame.size.width));
+                assert_eq!(frame.size.height, 44.);
+                let insets = key
+                    .configuration()
+                    .expect("key style")
+                    .background()
+                    .backgroundInsets();
+                assert_eq!(frame.size.height - insets.top - insets.bottom, 30.);
+                assert!(frame.origin.x >= end);
+                if index == 3 {
+                    assert!(frame.origin.x > end);
+                    if width == 951. {
+                        assert!(frame.origin.x > width / 2.);
+                    }
+                } else if index != 0 {
+                    assert_eq!(frame.origin.x, end);
+                }
+                end = frame.origin.x + frame.size.width;
+                assert!(end <= width);
+            }
+            assert_eq!(start, width - end);
+        }
+        view.set_configuration(&TextInputConfiguration::default());
+        assert!(view.inputAccessoryView().is_none());
+    }
+
     #[allow(
         dead_code,
         reason = "called by the main-thread integration-test harness"
     )]
     pub(crate) fn native_protocol_smoke_test(main_thread: MainThreadMarker) {
+        accessory_keys_reflow_with_the_keyboard(main_thread);
         stale_native_objects_test(main_thread);
         view_follows_the_caret_and_passes_touches_through(main_thread);
         let view = TextInputView::new(CGRect::ZERO, main_thread);
@@ -1129,14 +1270,13 @@ pub(super) mod tests {
         assert_eq!(view.spellCheckingType(), UITextSpellCheckingType::Yes);
         assert_eq!(view.returnKeyType(), UIReturnKeyType::Search);
 
-        // The accessory keys show above the software keyboard, spread over its width, and a
-        // modifier stays latched until the next key.
+        // A modifier stays latched until the next key.
         assert!(view.inputAccessoryView().is_some());
         let control = {
             let bar = view.ivars().accessory_bar.borrow();
             let bar = bar.as_ref().expect("the configuration has accessory keys");
-            assert_eq!(bar.toolbar.items().map(|items| items.count()), Some(3));
-            bar.modifier_items[0].1.clone()
+            assert_eq!(bar.ivars().buttons.len(), 2);
+            bar.ivars().modifier_items[0].1.clone()
         };
         view.press_accessory_key(&AccessoryKey::Modifiers(Modifiers::control()));
         assert!(control.isSelected());

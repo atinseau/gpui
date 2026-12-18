@@ -64,13 +64,19 @@ objc2-ui-kit = { workspace = true, features = [
     "UIAccessibilityConstants",
     "UIAccessibilityElement",
     "UIAction",
+    "UIBackgroundConfiguration",
     "UIBarButtonItem",
     "UIBarItem",
+    "UIButton",
+    "UIButtonConfiguration",
     "UIColor",
+    "UIControl",
     "UIContentSizeCategory",
     "UIDeferredMenuElement",
     "UIFontMetrics",
     "UIImage",
+    "UIImageConfiguration",
+    "UIImageSymbolConfiguration",
     "UIKey",
     "UIKeyConstants",
     "UIMenu",
@@ -80,7 +86,6 @@ objc2-ui-kit = { workspace = true, features = [
     "UIPopoverPresentationControllerSourceItem",
     "UIPress",
     "UIPressesEvent",
-    "UIToolbar",
 ] }
 objc2-quartz-core = { workspace = true, features = ["CADisplayLink", "CAFrameRateRange", "CAMetalLayer"] }
 objc2-core-foundation = { workspace = true, default-features = true }
